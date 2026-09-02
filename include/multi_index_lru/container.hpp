@@ -85,6 +85,70 @@ struct add_seq_index<boost::multi_index::indexed_by<Indices...>> {
 template <typename IndexList>
 using add_seq_index_t = typename add_seq_index<IndexList>::type;
 
+/// Counts the real (non-na) index specifiers in an indexed_by<...> list.
+///
+/// Deliberately does NOT use boost::mpl::size<BoostContainer::index_type_list>:
+/// that type is an mpl::vector on Boost < 1.91 but an mp11::mp_list from the
+/// 1.91 MPL->Mp11 refactor onward (see README's "Using Recent
+/// Boost.MultiIndex" section), and neither of mpl::size/mp11::mp_size
+/// understands the other's sequence -- confirmed by actually compiling both
+/// against system Boost 1.88 and a fetched Boost 1.92 side by side, each
+/// failing on the other's index_type_list. Probing with get<N>() for
+/// increasing N doesn't work either: an out-of-range N hits a
+/// BOOST_STATIC_ASSERT inside multi_index_container itself (also confirmed
+/// by compiling it), which is a hard error, not something `requires` can
+/// treat as "not satisfied" -- static_assert is not SFINAE.
+///
+/// So instead this counts Indices... directly, the same way
+/// add_seq_index<indexed_by<Indices...>> above already has to: indexed_by's
+/// template has a large fixed arity with every unfilled slot defaulted to
+/// boost::mpl::na, and that padding is part of the type -- indexed_by<A,B>
+/// and indexed_by<A,B,na,na,...> are the same type -- so a partial
+/// specialization matching indexed_by<Indices...> always binds Indices...
+/// to the full padded slot count (verified empirically: 20 for this
+/// installation's BOOST_MULTI_INDEX_LIMIT_INDEXED_BY_SIZE). Filtering that
+/// pack with is_mpl_na (already used by add_seq_index for the same padding)
+/// gives the true count portably, without depending on how any particular
+/// Boost version represents the index list internally.
+template <typename IndexList>
+struct real_index_count;
+
+template <typename... Indices>
+struct real_index_count<boost::multi_index::indexed_by<Indices...>> {
+    static constexpr std::size_t value = (0 + ... + (is_mpl_na<Indices> ? 0 : 1));
+};
+
+template <typename IndexList>
+inline constexpr std::size_t real_index_count_v = real_index_count<IndexList>::value;
+
+/// Calls reserve(n) on every index of `container` that supports it.
+/// hashed_index's bucket array and random_access_index's underlying
+/// vector both expose reserve(size_type) -- detected per-index via
+/// `requires` rather than assuming which index kinds are present, so
+/// this works unmodified for any IndexSpecifierList. ordered_index,
+/// ranked_index, and the sequenced (LRU) index at position 0 have no
+/// reserve() and are silently skipped by the same check.
+///
+/// Boost's hashed_index has no cached per-node hash (verified against
+/// the installed headers: hash_index_node.hpp stores only prior()/
+/// next() pointers), so its bucket array is sized from a fixed table
+/// of prime counts and grown incrementally -- every growth step
+/// rehashes (recomputes Hash() for) every element already inserted.
+/// Container already knows the final size (max_size) before the first
+/// insert, so reserving up front avoids that incremental rehashing
+/// entirely instead of paying for it as the cache fills from empty.
+template <typename BoostContainer, std::size_t... I>
+void reserve_supported_indices(BoostContainer& container, std::size_t n, std::index_sequence<I...>) {
+    (
+        [&] {
+            auto& index = container.template get<I>();
+            if constexpr (requires { index.reserve(n); }) {
+                index.reserve(n);
+            }
+        }(),
+        ...);
+}
+
 /// Wrapper that adds timestamp to stored values for TTL tracking
 template <typename Value, typename Clock = std::chrono::steady_clock>
 struct TimestampedValue {
@@ -207,6 +271,9 @@ public:
         if (max_size_ == 0) {
             throw std::invalid_argument("Container capacity must be greater than 0");
         }
+        detail::reserve_supported_indices(
+            container_, max_size_,
+            std::make_index_sequence<detail::real_index_count_v<ExtendedIndexSpecifierList>>{});
     }
 
     /// @brief Emplace a new element
