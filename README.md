@@ -23,7 +23,7 @@ This library provides an LRU cache that supports multiple indices for efficient 
 ## Requirements
 
 - C++20 compatible compiler (CI covers GCC 11/13 and Clang 14/18)
-- Boost 1.74+ (CI covers 1.74, 1.83, 1.91, and scheduled MultiIndex `develop`)
+- Boost 1.74+ (CI covers 1.74, 1.83, 1.92, and scheduled MultiIndex `develop`)
 - CMake 3.20+ (for building tests/examples)
 - [zerialize](https://github.com/mrayva/zerialize) (optional, for binary format caching; `zerialize_test.cpp`/`zerialize_cache.cpp` build against a hand-written mock with zero external dependencies by default — set `-DMULTI_INDEX_LRU_BUILD_ZERIALIZE_TESTS=ON` to `FetchContent` the real library and additionally build `test/zerialize_real_test.cpp` and `example/zerialize_real_cache.cpp` against it)
 - [sbepp 1.8+](https://github.com/OleksandrKvl/sbepp) (optional, for the concrete SBE example; CI pins 1.8.0 and uses matching `sbeppc` and library revisions)
@@ -686,11 +686,17 @@ ctest  # Run tests
 
 ### Using Recent Boost.MultiIndex
 
-Boost 1.91 includes the MultiIndex refactoring that:
+Boost 1.91 included the MultiIndex refactoring that:
 
 - Replaces Boost.MPL with Boost.Mp11 and C++11 variadic templates
 - Significantly reduces type name lengths (better error messages, smaller binaries)
 - Makes `composite_key` truly variadic (no more `BOOST_MULTI_INDEX_LIMIT_COMPOSITE_KEY_SIZE`)
+
+Boost 1.92 followed up with:
+
+- Extended fancy-pointer support so `multi_index_container` iterators can live in shared
+  memory (Boost.Interprocess allocators)
+- A rehashing performance fix for hashed indices at very large container sizes
 
 To use the develop branch:
 
@@ -700,7 +706,7 @@ cmake .. -DMULTI_INDEX_LRU_USE_BOOST_DEVELOP=ON
 cmake --build .
 ```
 
-To test the latest stable Boost instead, add `-DMULTI_INDEX_LRU_BOOST_GIT_TAG=boost-1.91.0`.
+To test the latest stable Boost instead, add `-DMULTI_INDEX_LRU_BOOST_GIT_TAG=boost-1.92.0`.
 
 This will automatically fetch the required Boost modules from GitHub. Note that installation (`cmake --install`) is not available when using this option.
 

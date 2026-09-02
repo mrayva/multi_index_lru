@@ -47,13 +47,13 @@ jobs:
             packages: clang-18 libboost1.83-dev
             boost_develop: "OFF"
             boost_tag: develop
-          - name: GCC 13 / Boost 1.91
+          - name: GCC 13 / Boost 1.92
             runner: ubuntu-24.04
             cc: gcc-13
             cxx: g++-13
             packages: g++-13
             boost_develop: "ON"
-            boost_tag: boost-1.91.0
+            boost_tag: boost-1.92.0
 
     steps:
       - uses: actions/checkout@v5

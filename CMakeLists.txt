@@ -27,14 +27,18 @@ option(MULTI_INDEX_LRU_BUILD_ZERIALIZE_TESTS
 option(MULTI_INDEX_LRU_BUILD_ZERIALIZE_BEVE_TESTS
     "Additionally build a separate, C++23-only test target covering zerialize's BEVE backend. Requires MULTI_INDEX_LRU_BUILD_ZERIALIZE_TESTS=ON; raises the required standard only for that one target, not the whole project" OFF)
 set(MULTI_INDEX_LRU_BOOST_GIT_TAG "develop" CACHE STRING
-    "Git tag or branch used for fetched Boost modules (for example develop or boost-1.91.0)")
-set(MULTI_INDEX_LRU_ZERIALIZE_GIT_TAG "e67ed82c90c611db4c65aec946810409d962b3fc" CACHE STRING
+    "Git tag or branch used for fetched Boost modules (for example develop or boost-1.92.0)")
+set(MULTI_INDEX_LRU_ZERIALIZE_GIT_TAG "01144c9fc5943506550aae3cfd264ebc3619ed36" CACHE STRING
     "Git tag/branch/commit of zerialize to fetch when MULTI_INDEX_LRU_BUILD_ZERIALIZE_TESTS is ON. \
 Pinned to a specific commit rather than a floating branch (was \"main\" until this pin was \
 introduced) so CI is reproducible and a breaking change upstream can't silently break this \
 project's build with no corresponding commit here to bisect against -- override on the CMake \
-command line if you need to track a different revision. e67ed82 fixes zerialize::translate() \
-being O(n^2) in container size for maps/arrays.")
+command line if you need to track a different revision. 01144c9 rolls up the O(n^2) \
+zerialize::translate() fix this was previously pinned at (e67ed82) plus later, purely additive \
+changes: columnar_rows() zero-copy row views, a raw-copy fast path for same-format \
+translate()/MsgPack round-trips, and an O(n^2*m) fix in expand_columnar()/collapse_columnar(). \
+Verified no removed/changed signatures for the zerialize API this project actually uses \
+(Deserializer classes, serialize()).")
 
 # Boost.MultiIndex handling
 if(MULTI_INDEX_LRU_USE_BOOST_DEVELOP)
