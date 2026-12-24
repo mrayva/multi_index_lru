@@ -602,6 +602,11 @@ ctest --test-dir build-poc --output-on-failure
 Built only when `POC_ENABLE_NATS_READTHROUGH=ON` (see "Read-through /
 write-through over NATS" below for the full setup, including `nats_asio`
 itself); not part of the `poc-unit-tests` CI job for that reason.
+They run in the separate `poc-integration` CI job instead, against a real
+NATS server and iceoryx2, along with `cache_poc_server_readthrough` and its
+demo client. That job's `.github/scripts/build_poc_deps.sh` holds the tested
+dependency versions and builds all of them into one prefix, so it works for a
+local setup too. The eCAL and zenoh ports aren't built in CI.
 
 - `test/nats_bridge_test.cpp` exercises `NatsBridge` directly against the
   `mil_bridge_test` bucket: blocking and async get/put/erase, overwrite,

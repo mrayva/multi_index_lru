@@ -281,6 +281,79 @@ jobs:
       - name: Test
         run: ctest --test-dir _build/poc-tests --output-on-failure
 
+  poc-integration:
+    name: iceoryx2 POC integration tests (real NATS + iceoryx2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60  # a cold dependency cache is slow; a warm run isn't
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            g++-13 libboost1.83-dev ninja-build
+
+      # Pins live in the script, so its hash is the whole cache key. Saved
+      # right after building rather than at the end of the job: a failing
+      # test shouldn't throw the dependency build away.
+      - name: Restore dependencies
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: _install/poc-deps
+          key: poc-deps-ubuntu-24.04-gcc13-${{ hashFiles('.github/scripts/build_poc_deps.sh') }}
+
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+        run: .github/scripts/build_poc_deps.sh _install/poc-deps "$RUNNER_TEMP/poc-deps"
+
+      - name: Save dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: _install/poc-deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Configure
+        env:
+          CC: gcc-13
+          CXX: g++-13
+        run: >-
+          cmake -S example/iceoryx2_cache_poc -B _build/poc-integration -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DPOC_ENABLE_NATS_READTHROUGH=ON
+          "-DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/_install/poc-deps;$GITHUB_WORKSPACE/_install/poc-deps/vcpkg_installed/x64-linux"
+
+      - name: Build
+        run: cmake --build _build/poc-integration --parallel 4
+
+      - name: Start NATS server
+        run: |
+          _install/poc-deps/bin/nats-server -js -a 127.0.0.1 -sd "$RUNNER_TEMP/jetstream" \
+            > "$RUNNER_TEMP/nats-server.log" 2>&1 &
+          .github/scripts/create_kv_buckets.py
+
+      # Not parallel: the suites share NATS buckets.
+      - name: Test
+        run: ctest --test-dir _build/poc-integration --output-on-failure --timeout 60
+
+      - name: Run the read-through daemon against its demo client
+        run: |
+          _build/poc-integration/cache_poc_server_readthrough --allow-writes > "$RUNNER_TEMP/daemon.log" 2>&1 &
+          daemon=$!
+          timeout 30 bash -c 'until grep -q "daemon ready" "$RUNNER_TEMP/daemon.log"; do sleep 0.2; done'
+          timeout 60 _build/poc-integration/cache_poc_client_readthrough
+          kill -TERM "$daemon"
+          wait "$daemon"  # fails the step unless it shut down cleanly
+
+      - name: Show logs
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP"/*.log
+
   release-readiness:
     name: Package consumer and benchmark smoke test
     runs-on: ubuntu-24.04
