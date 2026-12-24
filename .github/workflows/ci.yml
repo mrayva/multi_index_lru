@@ -47,16 +47,16 @@ jobs:
             packages: clang-18 libboost1.83-dev
             boost_develop: "OFF"
             boost_tag: develop
-          - name: GCC 13 / Boost 1.92
+          - name: GCC 13 / Boost 1.93
             runner: ubuntu-24.04
             cc: gcc-13
             cxx: g++-13
             packages: g++-13
             boost_develop: "ON"
-            boost_tag: boost-1.92.0
+            boost_tag: boost-1.93.0
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -87,7 +87,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -117,7 +117,7 @@ jobs:
     name: Real zerialize integration tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -154,7 +154,7 @@ jobs:
     name: Real zerialize BEVE integration test (C++23)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -193,11 +193,11 @@ jobs:
     name: sbepp 1.8.0 integration
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Pin the commit behind the annotated 1.8.0 tag so sbeppc and the
       # header-only runtime always come from exactly the same revision.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: OleksandrKvl/sbepp
           ref: 4185f7e37b9ae29d30c1e384a7f31d7c31d3f5e8
@@ -249,7 +249,7 @@ jobs:
     name: iceoryx2 POC unit tests (wire.hpp + handle_request_local + config)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # example/iceoryx2_cache_poc/ as a whole depends on iceoryx2-cxx (Rust
       # toolchain to build) and, optionally, nats_asio's own heavy dependency
@@ -285,7 +285,7 @@ jobs:
     name: Package consumer and benchmark smoke test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
