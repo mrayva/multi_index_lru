@@ -606,12 +606,17 @@ They run in the separate `poc-integration` CI job instead, against a real
 NATS server and iceoryx2, along with `cache_poc_server_readthrough` and its
 demo client. That job's `.github/scripts/build_poc_deps.sh` holds the tested
 dependency versions and builds all of them into one prefix, so it works for a
-local setup too. The eCAL and zenoh ports aren't built in CI.
+local setup too. The eCAL and zenoh ports have no test suite of their own; the
+`poc-transports` CI job runs each daemon against its demo client, weekly and
+on manual runs, with the versions pinned in
+`.github/scripts/install_ecal_zenoh.sh`.
 
 - `test/nats_bridge_test.cpp` exercises `NatsBridge` directly against the
   `mil_bridge_test` bucket: blocking and async get/put/erase, overwrite,
   binary-safe values, a nonexistent-bucket error (distinct from a
-  genuine key miss), several `get_async` calls fired without waiting between
+  genuine key miss), `list_and_get_async` reporting an error rather than "no
+  matches" when keys match but none can be read (in a temporary bucket the
+  test creates itself), several `get_async` calls fired without waiting between
   them all completing correctly (the actual point of the async API), the
   constructor throwing on a real connection failure (an unreachable port),
   and the circuit breaker (see "the circuit breaker" below) opening after

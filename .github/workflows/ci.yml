@@ -342,17 +342,71 @@ jobs:
         run: ctest --test-dir _build/poc-integration --output-on-failure --timeout 60
 
       - name: Run the read-through daemon against its demo client
-        run: |
-          _build/poc-integration/cache_poc_server_readthrough --allow-writes > "$RUNNER_TEMP/daemon.log" 2>&1 &
-          daemon=$!
-          timeout 30 bash -c 'until grep -q "daemon ready" "$RUNNER_TEMP/daemon.log"; do sleep 0.2; done'
-          timeout 60 _build/poc-integration/cache_poc_client_readthrough
-          kill -TERM "$daemon"
-          wait "$daemon"  # fails the step unless it shut down cleanly
+        run: .github/scripts/run_poc_daemon.sh _build/poc-integration iceoryx2
 
       - name: Show logs
         if: failure()
         run: tail -n 100 "$RUNNER_TEMP"/*.log
+
+  # Same daemon over the two other transports. Not on every push: both find
+  # their peers over the network, which is more at the runner's mercy.
+  poc-transports:
+    name: iceoryx2 POC eCAL and zenoh daemons
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: poc-integration  # which leaves nats-server and nats_asio in the cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            g++-13 libboost1.83-dev ninja-build
+          .github/scripts/install_ecal_zenoh.sh "$RUNNER_TEMP/packages"
+
+      - name: Restore dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: _install/poc-deps
+          key: poc-deps-ubuntu-24.04-gcc13-${{ hashFiles('.github/scripts/build_poc_deps.sh') }}
+          fail-on-cache-miss: true
+
+      - name: Configure
+        env:
+          CC: gcc-13
+          CXX: g++-13
+        run: >-
+          cmake -S example/iceoryx2_cache_poc -B _build/poc-transports -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DPOC_BUILD_ICEORYX2_TARGETS=OFF
+          -DPOC_BUILD_TESTS=OFF
+          -DPOC_ENABLE_ECAL_READTHROUGH=ON
+          -DPOC_ENABLE_ZENOH_READTHROUGH=ON
+          "-DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/_install/poc-deps;$GITHUB_WORKSPACE/_install/poc-deps/vcpkg_installed/x64-linux"
+
+      - name: Build
+        run: cmake --build _build/poc-transports --parallel 4
+
+      - name: Start NATS server
+        id: nats
+        run: |
+          _install/poc-deps/bin/nats-server -js -a 127.0.0.1 -sd "$RUNNER_TEMP/jetstream" \
+            > "$RUNNER_TEMP/nats-server.log" 2>&1 &
+          .github/scripts/create_kv_buckets.py
+
+      # Each daemon is tested even if the other fails.
+      - name: Run the eCAL daemon against its demo client
+        run: .github/scripts/run_poc_daemon.sh _build/poc-transports ecal
+
+      - name: Run the zenoh daemon against its demo client
+        if: ${{ !cancelled() && steps.nats.outcome == 'success' }}
+        run: .github/scripts/run_poc_daemon.sh _build/poc-transports zenoh
+
+      - name: Show NATS log
+        if: failure() && steps.nats.outcome != 'skipped'
+        run: tail -n 100 "$RUNNER_TEMP/nats-server.log"
 
   release-readiness:
     name: Package consumer and benchmark smoke test
