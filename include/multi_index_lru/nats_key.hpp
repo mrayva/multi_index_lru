@@ -32,8 +32,11 @@
 /// Field values must never contain '.', '*', or '>' -- NATS treats '.' as
 /// an absolute subject-token separator and the other two as wildcards, so
 /// any of them inside a value would silently corrupt the intended
-/// hierarchy. validate_nats_key_field() rejects all three up front rather
-/// than producing a key that looks fine but matches the wrong thing.
+/// hierarchy. Whitespace and control characters are just as unsafe: the
+/// NATS protocol is line-based and space-delimited, so a value holding
+/// "\r\n" could inject a protocol command through a client that doesn't
+/// validate subjects itself. validate_nats_key_field() rejects all of these
+/// up front rather than producing a key that looks fine but isn't.
 ///
 /// This header only derives key/pattern *strings* -- it doesn't touch NATS
 /// itself. Callers still issue the actual kv_get/kv_put/kv_keys calls (see
@@ -51,8 +54,9 @@ namespace multi_index_lru {
 
 /// Rejects a field value that would corrupt the NATS subject hierarchy if
 /// used as (or inside) a key: '.' is the token separator, '*'/'>' are
-/// wildcards. Throws std::invalid_argument; also rejects an empty value,
-/// which would produce a malformed (empty) subject token.
+/// wildcards, and whitespace/control characters break protocol framing.
+/// Throws std::invalid_argument; also rejects an empty value, which would
+/// produce a malformed (empty) subject token.
 inline void validate_nats_key_field(const std::string& value) {
     if (value.empty()) {
         throw std::invalid_argument("NATS key field is empty");
@@ -62,6 +66,13 @@ inline void validate_nats_key_field(const std::string& value) {
     }
     if (value.find('*') != std::string::npos || value.find('>') != std::string::npos) {
         throw std::invalid_argument("NATS key field contains a NATS wildcard character: \"" + value + "\"");
+    }
+    for (const char c : value) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte == 0x7f) {
+            // The value itself is left out: it isn't safe to print.
+            throw std::invalid_argument("NATS key field contains whitespace or a control character");
+        }
     }
 }
 
@@ -102,8 +113,10 @@ template <typename... Fields>
 std::string nats_pattern(NatsWildcard tail, const Fields&... fields) {
     (validate_nats_key_field(fields), ...);
     std::string out;
-    detail::append_dot_joined(out, fields...);
-    out += '.';
+    if constexpr (sizeof...(Fields) > 0) {  // no fields: a bare '*' or '>'
+        detail::append_dot_joined(out, fields...);
+        out += '.';
+    }
     out += (tail == NatsWildcard::SingleToken) ? '*' : '>';
     return out;
 }

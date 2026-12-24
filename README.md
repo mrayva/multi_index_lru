@@ -23,7 +23,7 @@ This library provides an LRU cache that supports multiple indices for efficient 
 ## Requirements
 
 - C++20 compatible compiler (CI covers GCC 11/13 and Clang 14/18)
-- Boost 1.74+ (CI covers 1.74, 1.83, 1.92, and scheduled MultiIndex `develop`)
+- Boost 1.74+ (CI covers 1.74, 1.83, 1.93, and scheduled MultiIndex `develop`)
 - CMake 3.20+ (for building tests/examples)
 - [zerialize](https://github.com/mrayva/zerialize) (optional, for binary format caching; `zerialize_test.cpp`/`zerialize_cache.cpp` build against a hand-written mock with zero external dependencies by default — set `-DMULTI_INDEX_LRU_BUILD_ZERIALIZE_TESTS=ON` to `FetchContent` the real library and additionally build `test/zerialize_real_test.cpp` and `example/zerialize_real_cache.cpp` against it)
 - [sbepp 1.8+](https://github.com/OleksandrKvl/sbepp) (optional, for the concrete SBE example; CI pins 1.8.0 and uses matching `sbeppc` and library revisions)
@@ -271,6 +271,8 @@ class ExpirableContainer;
 - `ExpirableContainer(size_type max_size, duration_type ttl)` - Create with capacity and TTL (`max_size > 0`, `ttl > 0`, throws `std::invalid_argument` otherwise)
 - `ExpirableContainer(size_type max_size, duration_type ttl, size_type node_pool_capacity)` - Set an explicit retained-node limit; use zero to disable retention
 
+Inserting (`emplace()`/`insert()`) removes expired items first, so an expired item never blocks a fresh value with the same key.
+
 #### TTL-specific Methods
 
 - `void cleanup_expired()` - Remove all expired items (call periodically)
@@ -453,6 +455,7 @@ The library provides convenient field extractors for common types:
 int64_field("field_name")   // Extract as int64_t
 int32_field("field_name")   // Extract as int32_t
 uint64_field("field_name")  // Extract as uint64_t
+uint32_field("field_name")  // Extract as uint32_t
 string_field("field_name")  // Extract as std::string
 double_field("field_name")  // Extract as double
 bool_field("field_name")    // Extract as bool
@@ -571,7 +574,7 @@ class Container;
 
 #### Constructor
 
-- `explicit Container(size_type max_size)` - Create container with given capacity and legacy unbounded node retention (`max_size > 0`, throws `std::invalid_argument` otherwise)
+- `explicit Container(size_type max_size)` - Create container with given capacity and legacy unbounded node retention (`max_size > 0`, throws `std::invalid_argument` otherwise). Hashed and random-access indices are reserved up front for `max_size` elements, capped at about 4 million so a very large "unlimited" capacity stays cheap
 - `Container(size_type max_size, size_type node_pool_capacity)` - Set an explicit retained-node limit; use zero to disable retention
 
 #### Insertion
@@ -682,7 +685,7 @@ ctest  # Run tests
 - `MULTI_INDEX_LRU_BUILD_BENCHMARKS` - Build Google Benchmark performance suite (default: OFF)
 - `MULTI_INDEX_LRU_BUILD_SBEPP_EXAMPLE` - Build real sbepp example (default: OFF)
 - `MULTI_INDEX_LRU_USE_BOOST_DEVELOP` - Fetch Boost.MultiIndex modules (default: OFF)
-- `MULTI_INDEX_LRU_BOOST_GIT_TAG` - Fetched Boost tag/branch (default: `develop`; use `boost-1.91.0` for a stable pin)
+- `MULTI_INDEX_LRU_BOOST_GIT_TAG` - Fetched Boost tag/branch (default: `develop`; use `boost-1.93.0` for a stable pin)
 
 ### Using Recent Boost.MultiIndex
 
@@ -706,7 +709,7 @@ cmake .. -DMULTI_INDEX_LRU_USE_BOOST_DEVELOP=ON
 cmake --build .
 ```
 
-To test the latest stable Boost instead, add `-DMULTI_INDEX_LRU_BOOST_GIT_TAG=boost-1.92.0`.
+To test the latest stable Boost instead, add `-DMULTI_INDEX_LRU_BOOST_GIT_TAG=boost-1.93.0`.
 
 This will automatically fetch the required Boost modules from GitHub. Note that installation (`cmake --install`) is not available when using this option.
 
@@ -725,7 +728,7 @@ cmake --build build-benchmark --target multi_index_lru_benchmark
 ./build-benchmark/benchmark/multi_index_lru_benchmark
 ```
 
-Google Benchmark 1.9.5 is fetched only when benchmarks are enabled. CI compiles and smoke-tests the suite but does
+Google Benchmark 1.10.0 is fetched only when benchmarks are enabled. CI compiles and smoke-tests the suite but does
 not enforce timing thresholds, because shared-runner timings are not stable enough for regression decisions.
 
 ### Packaging

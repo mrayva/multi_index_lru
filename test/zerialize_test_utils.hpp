@@ -91,6 +91,11 @@ void test_real_format() {
     // extracted as an index key.
     auto reader = it->template deserialize<Deserializer>();
     EXPECT_EQ(reader["name"].asString(), "Alice");
+
+    // Nested access through whatever subview type this protocol returns.
+    auto nested = z::serialize<Protocol>(z::zmap<"outer">(z::zmap<"inner">(std::string("deep"))));
+    const Deserializer nested_reader(nested.buf());
+    EXPECT_EQ(nested_field<std::string>({"outer", "inner"})(nested_reader), "deep");
 }
 
 }  // namespace zerialize_test_utils

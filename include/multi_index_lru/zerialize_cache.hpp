@@ -27,8 +27,10 @@
 #include <boost/multi_index/ordered_index.hpp>
 
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <tuple>
@@ -138,6 +140,32 @@ auto make_entry_builder(Extractors... extractors) {
     return EntryBuilder<Entry, Extractors...>(std::move(extractors)...);
 }
 
+namespace detail {
+
+/// Converts a deserializer (or subview) to the key type T
+template <typename T, typename View>
+T extract_as(const View& value) {
+    if constexpr (std::is_same_v<T, int64_t>) {
+        return value.asInt64();
+    } else if constexpr (std::is_same_v<T, int32_t>) {
+        return value.asInt32();
+    } else if constexpr (std::is_same_v<T, uint64_t>) {
+        return value.asUInt64();
+    } else if constexpr (std::is_same_v<T, uint32_t>) {
+        return value.asUInt32();
+    } else if constexpr (std::is_same_v<T, std::string>) {
+        return value.asString();
+    } else if constexpr (std::is_same_v<T, double>) {
+        return value.asDouble();
+    } else if constexpr (std::is_same_v<T, bool>) {
+        return value.asBool();
+    } else {
+        static_assert(sizeof(T) == 0, "Unsupported field type");
+    }
+}
+
+}  // namespace detail
+
 /// @brief Field extractor helper - extracts a field by name and converts to type T
 /// @tparam T Target type
 template <typename T>
@@ -148,23 +176,7 @@ struct field {
 
     template <typename Deserializer>
     T operator()(const Deserializer& reader) const {
-        if constexpr (std::is_same_v<T, int64_t>) {
-            return reader[name].asInt64();
-        } else if constexpr (std::is_same_v<T, int32_t>) {
-            return reader[name].asInt32();
-        } else if constexpr (std::is_same_v<T, uint64_t>) {
-            return reader[name].asUInt64();
-        } else if constexpr (std::is_same_v<T, uint32_t>) {
-            return reader[name].asUInt32();
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            return reader[name].asString();
-        } else if constexpr (std::is_same_v<T, double>) {
-            return reader[name].asDouble();
-        } else if constexpr (std::is_same_v<T, bool>) {
-            return reader[name].asBool();
-        } else {
-            static_assert(sizeof(T) == 0, "Unsupported field type");
-        }
+        return detail::extract_as<T>(reader[name]);
     }
 };
 
@@ -178,6 +190,7 @@ field<T> make_field(std::string name) {
 inline auto int64_field(std::string name) { return field<int64_t>(std::move(name)); }
 inline auto int32_field(std::string name) { return field<int32_t>(std::move(name)); }
 inline auto uint64_field(std::string name) { return field<uint64_t>(std::move(name)); }
+inline auto uint32_field(std::string name) { return field<uint32_t>(std::move(name)); }
 inline auto string_field(std::string name) { return field<std::string>(std::move(name)); }
 inline auto double_field(std::string name) { return field<double>(std::move(name)); }
 inline auto bool_field(std::string name) { return field<bool>(std::move(name)); }
@@ -195,20 +208,19 @@ struct nested_field {
 
     template <typename Deserializer>
     T operator()(const Deserializer& reader) const {
-        auto current = reader;
-        for (const auto& name : path) {
-            current = current[name];
-        }
+        return extract(reader, 0);
+    }
 
-        if constexpr (std::is_same_v<T, int64_t>) {
-            return current.asInt64();
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            return current.asString();
-        } else if constexpr (std::is_same_v<T, double>) {
-            return current.asDouble();
-        } else {
-            static_assert(sizeof(T) == 0, "Unsupported nested field type");
+private:
+    // Recursive rather than reassigning one `current` variable: operator[]
+    // may return a different type than the reader it was called on (see
+    // ZerializeDeserializer above), so each level needs its own variable.
+    template <typename View>
+    T extract(const View& view, std::size_t depth) const {
+        if (depth == path.size()) {
+            return detail::extract_as<T>(view);
         }
+        return extract(view[path[depth]], depth + 1);
     }
 };
 

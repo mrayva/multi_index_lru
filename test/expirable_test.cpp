@@ -23,8 +23,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 using namespace std::chrono_literals;
 
@@ -564,6 +567,60 @@ TEST(TimestampedKeyTest, ExtractsThroughWrapper) {
     
     EXPECT_EQ(key0(wrapped), 42);
     EXPECT_EQ(key1(wrapped), "Test");
+}
+
+// =============================================================================
+// Expired elements vs. fresh insertions, and extreme TTLs
+// =============================================================================
+
+TEST(ExpirableTTLTest, InsertReplacesExpiredElementInsteadOfRevivingIt) {
+    ManualClock::reset();
+    ManualUserCache cache(10, 10ms);
+    cache.insert({1, "old@test.com", "Old"});
+    ManualClock::advance(11ms);
+
+    EXPECT_TRUE(cache.insert({1, "new@test.com", "New"}));
+    auto it = cache.find<IdTag>(1);
+    ASSERT_NE(it, cache.end<IdTag>());
+    EXPECT_EQ(it->name, "New");
+    EXPECT_EQ(cache.size(), 1u);
+}
+
+TEST(ExpirableTTLTest, InsertStillKeepsLiveElementAtExactTtl) {
+    ManualClock::reset();
+    ManualUserCache cache(10, 10ms);
+    cache.insert({1, "old@test.com", "Old"});
+    ManualClock::advance(10ms);  // expiry is strictly after the TTL
+
+    EXPECT_FALSE(cache.insert({1, "new@test.com", "New"}));
+    EXPECT_EQ(cache.find<IdTag>(1)->name, "Old");
+}
+
+TEST(ExpirableTTLTest, ReinsertingFromAnExpiredElementsOwnReferenceIsSafe) {
+    ManualClock::reset();
+    ManualUserCache cache(10, 10ms, 0);  // no node pool: erased nodes are freed at once
+    const std::string name(64, 'x');
+    cache.insert({1, "a@test.com", name});
+    ManualClock::advance(11ms);
+
+    EXPECT_TRUE(cache.insert(*cache.find_no_update<IdTag>(1)));
+    EXPECT_EQ(cache.find<IdTag>(1)->name, name);
+}
+
+TEST(ExpirableTTLTest, MaximumTtlNeverExpires) {
+    // steady_clock counts nanoseconds, so milliseconds::max() can't be
+    // represented in its duration type.
+    EasierUserCache cache(10, std::chrono::milliseconds::max());
+    cache.insert({1, "a@test.com", "A"});
+    cache.cleanup_expired();
+    EXPECT_TRUE(cache.contains<IdTag>(1));
+}
+
+TEST(ExpirableIteratorTest, TraitsMatchWhatDereferencingReturns) {
+    using Iterator = decltype(std::declval<EasierUserCache&>().find<IdTag>(1));
+    static_assert(std::is_same_v<std::iterator_traits<Iterator>::reference, decltype(*std::declval<Iterator>())>);
+    static_assert(std::is_same_v<std::iterator_traits<Iterator>::pointer,
+                                 decltype(std::declval<Iterator>().operator->())>);
 }
 
 }  // namespace

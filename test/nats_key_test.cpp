@@ -112,4 +112,17 @@ TEST(NatsCompositeKey, PatternThrowsOnInvalidLiteralFieldSameAsNatsKey) {
 }
 
 }  // namespace
+TEST(NatsKey, ThrowsOnWhitespaceAndControlCharacters) {
+    for (const std::string bad : {"a b", "a\tb", "a\r\nPUB x 0", "a\x7f", "a\x01"}) {
+        EXPECT_THROW(nats_key(bad), std::invalid_argument);
+    }
+    EXPECT_THROW(nats_key(std::string("a\0b", 3)), std::invalid_argument);
+    EXPECT_EQ(nats_key("caf\xc3\xa9"), "caf\xc3\xa9");  // UTF-8 stays legal
+}
+
+TEST(NatsCompositeKey, EmptyPrefixMatchesEverything) {
+    EXPECT_EQ((NatsCompositeKey<std::string, std::string>::prefix_pattern()), ">");
+    EXPECT_EQ((NatsCompositeKey<std::string>::prefix_pattern()), "*");
+}
+
 }  // namespace multi_index_lru

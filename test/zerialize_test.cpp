@@ -563,4 +563,28 @@ TEST(ZerializeCacheTest, SetCapacity) {
     EXPECT_EQ(cache.capacity(), 2);
 }
 
+// =============================================================================
+// Test: nested_field when operator[] returns a different type than the reader
+// =============================================================================
+
+struct NestedView {
+    std::string path;
+    NestedView operator[](const std::string& name) const { return {path + "/" + name}; }
+    std::string asString() const { return path; }
+    uint32_t asUInt32() const { return static_cast<uint32_t>(path.size()); }
+};
+
+struct NestedReader {
+    NestedView operator[](const std::string& name) const { return {name}; }
+    std::string asString() const { return ""; }
+    uint32_t asUInt32() const { return 0; }
+};
+
+TEST(NestedFieldTest, SupportsSubviewTypesDistinctFromTheReader) {
+    using multi_index_lru::nested_field;
+    EXPECT_EQ(nested_field<std::string>({"a", "b", "c"})(NestedReader{}), "a/b/c");
+    EXPECT_EQ(nested_field<std::string>("a", "b")(NestedReader{}), "a/b");
+    EXPECT_EQ(nested_field<uint32_t>({"a", "b", "c"})(NestedReader{}), 5u);
+}
+
 }  // namespace

@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <type_traits>
 
 #include <gtest/gtest.h>
@@ -442,6 +443,37 @@ TEST(IterationTest, IterateInLRUOrder) {
     EXPECT_EQ(order[0], 1);  // most recent
     EXPECT_EQ(order[1], 2);
     EXPECT_EQ(order[2], 3);  // least recent
+}
+
+struct ReserveTag {};
+struct ReserveItem {
+    int id;
+};
+using ReserveCache = multi_index_lru::Container<
+    ReserveItem,
+    boost::multi_index::indexed_by<boost::multi_index::hashed_unique<
+        boost::multi_index::tag<ReserveTag>,
+        boost::multi_index::member<ReserveItem, int, &ReserveItem::id>>>>;
+
+TEST(ReserveTest, EffectivelyUnlimitedCapacityDoesNotAllocateForItUpFront) {
+    for (const std::size_t capacity : {std::size_t{1} << 40, std::size_t{1} << 62}) {
+        ReserveCache cache(capacity);
+        EXPECT_EQ(cache.capacity(), capacity);
+        EXPECT_TRUE(cache.emplace(ReserveItem{1}));
+        EXPECT_TRUE(cache.contains<ReserveTag>(1));
+    }
+}
+
+TEST(ReserveTest, GrowingCapacityReservesForTheNewSize) {
+    ReserveCache cache(4);
+    cache.set_capacity(10000);
+    const auto& index = std::as_const(cache).get_index<ReserveTag>();
+    const auto buckets = index.bucket_count();
+    EXPECT_GE(buckets, 10000u);
+    for (int i = 0; i < 10000; ++i) {
+        cache.emplace(ReserveItem{i});
+    }
+    EXPECT_EQ(index.bucket_count(), buckets);
 }
 
 }  // namespace

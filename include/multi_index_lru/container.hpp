@@ -137,8 +137,17 @@ inline constexpr std::size_t real_index_count_v = real_index_count<IndexList>::v
 /// Container already knows the final size (max_size) before the first
 /// insert, so reserving up front avoids that incremental rehashing
 /// entirely instead of paying for it as the cache fills from empty.
+///
+/// The up-front reservation is capped at max_eager_reserve elements: a very
+/// large max_size is a common way to say "effectively unlimited", and
+/// reserving for it literally would commit gigabytes (or throw) for a cache
+/// that may never hold more than a handful of entries. Past the cap the
+/// indices simply go back to growing incrementally.
+inline constexpr std::size_t max_eager_reserve = std::size_t{1} << 22;
+
 template <typename BoostContainer, std::size_t... I>
 void reserve_supported_indices(BoostContainer& container, std::size_t n, std::index_sequence<I...>) {
+    n = std::min(n, max_eager_reserve);
     (
         [&] {
             auto& index = container.template get<I>();
@@ -191,16 +200,18 @@ public:
     using wrapped_type = typename std::iterator_traits<Iterator>::value_type;
     using value_type = decltype(std::declval<wrapped_type>().value);
     using difference_type = typename std::iterator_traits<Iterator>::difference_type;
-    using pointer = std::remove_reference_t<value_type>*;
-    using reference = value_type&;
+    // multi_index iterators are always const: these must match what
+    // operator*/operator-> below actually return.
+    using pointer = const value_type*;
+    using reference = const value_type&;
     using iterator_category = typename std::iterator_traits<Iterator>::iterator_category;
 
     TimestampedIteratorWrapper() = default;
     TimestampedIteratorWrapper(Iterator iter) : iter_(std::move(iter)) {}
     
     // Unwrap to get the inner value
-    auto& operator*() const { return iter_->value; }
-    auto* operator->() const { return &(iter_->value); }
+    reference operator*() const { return iter_->value; }
+    pointer operator->() const { return &(iter_->value); }
     
     TimestampedIteratorWrapper& operator++() { ++iter_; return *this; }
     TimestampedIteratorWrapper operator++(int) { auto tmp = *this; ++iter_; return tmp; }
@@ -271,9 +282,7 @@ public:
         if (max_size_ == 0) {
             throw std::invalid_argument("Container capacity must be greater than 0");
         }
-        detail::reserve_supported_indices(
-            container_, max_size_,
-            std::make_index_sequence<detail::real_index_count_v<ExtendedIndexSpecifierList>>{});
+        reserve_indices(max_size_);
     }
 
     /// @brief Emplace a new element
@@ -490,6 +499,9 @@ public:
         if (new_capacity == 0) {
             throw std::invalid_argument("Container capacity must be greater than 0");
         }
+        if (new_capacity > max_size_) {
+            reserve_indices(new_capacity);
+        }
         max_size_ = new_capacity;
         if (container_.size() <= max_size_) {
             return;
@@ -612,6 +624,12 @@ private:
         Allocator>;
 
     static constexpr bool kCanReuseNodes = std::is_assignable_v<Value&, Value>;
+
+    void reserve_indices(size_type n) {
+        detail::reserve_supported_indices(
+            container_, n,
+            std::make_index_sequence<detail::real_index_count_v<ExtendedIndexSpecifierList>>{});
+    }
 
     void retain_node(typename BoostContainer::node_type node) {
         if (free_nodes_.size() < node_pool_capacity_) {

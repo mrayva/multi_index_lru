@@ -22,6 +22,8 @@
 
 #include <chrono>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace multi_index_lru {
 
@@ -78,7 +80,7 @@ public:
     /// @param max_size Maximum number of elements before LRU eviction
     /// @param ttl Time-to-live for each element
     explicit ExpirableContainer(size_type max_size, duration_type ttl)
-        : container_(max_size), ttl_(ttl)
+        : container_(max_size), ttl_(ttl), expiry_limit_(to_expiry_limit(ttl))
     {
         if (ttl.count() <= 0) {
             throw std::invalid_argument("TTL must be positive");
@@ -87,7 +89,7 @@ public:
 
     /// @brief Construct with specified cache, TTL, and retained-node capacities
     ExpirableContainer(size_type max_size, duration_type ttl, size_type node_pool_capacity)
-        : container_(max_size, node_pool_capacity), ttl_(ttl)
+        : container_(max_size, node_pool_capacity), ttl_(ttl), expiry_limit_(to_expiry_limit(ttl))
     {
         if (ttl.count() <= 0) {
             throw std::invalid_argument("TTL must be positive");
@@ -98,11 +100,18 @@ public:
     /// @param args Arguments forwarded to value constructor
     /// @return Pair of (wrapped iterator, bool indicating new insertion)
     ///
-    /// If an element with matching key(s) exists, its timestamp is refreshed.
+    /// If a live element with matching key(s) exists, its timestamp is refreshed
+    /// and the new value is discarded. Expired elements are removed first, so
+    /// an expired element never blocks (or is revived by) a fresh insertion.
+    /// That removal is amortized O(1): each element is expired at most once.
     template <typename... Args>
     auto emplace(Args&&... args) {
+        // Built before anything is removed: args may refer to an element
+        // that remove_expired() is about to erase.
+        Value value(std::forward<Args>(args)...);
         const auto now = clock_type::now();
-        auto result = container_.emplace_with_iterator(now, Value(std::forward<Args>(args)...));
+        remove_expired(now);
+        auto result = container_.emplace_with_iterator(now, std::move(value));
 
         if (!result.second) {
             result.first->last_accessed = now;
@@ -134,7 +143,7 @@ public:
         auto it = container_.template find_no_update<Tag, Key>(key);
 
         if (it != container_.template end<Tag>()) {
-            if (now > it->last_accessed + ttl_) {
+            if (is_expired(*it, now)) {
                 container_.erase(it);
                 return this->template end<Tag>();
             } else {
@@ -184,7 +193,7 @@ public:
         bool changed = false;
 
         while (it != range.second) {
-            if (now > it->last_accessed + ttl_) {
+            if (is_expired(*it, now)) {
                 it = container_.erase(it);
                 changed = true;
             } else {
@@ -309,16 +318,7 @@ public:
     /// Scans from the back (oldest) and removes consecutive expired items.
     /// Call periodically to prevent memory bloat from expired entries.
     void cleanup_expired() {
-        const auto now = clock_type::now();
-
-        while (!container_.empty()) {
-            auto it = container_.find_last_accessed_no_update();
-            if (now > it->last_accessed + ttl_) {
-                container_.erase(it);
-            } else {
-                break;
-            }
-        }
+        remove_expired(clock_type::now());
     }
 
     /// @brief Get current TTL setting
@@ -330,15 +330,47 @@ public:
             throw std::invalid_argument("TTL must be positive");
         }
         ttl_ = new_ttl;
+        expiry_limit_ = to_expiry_limit(new_ttl);
     }
 
 private:
+    // Exact for both operands of the expiry comparison, whether the clock
+    // ticks finer or coarser than duration_type.
+    using elapsed_type = std::common_type_t<duration_type, typename clock_type::duration>;
+
     using CacheItem = detail::TimestampedValue<Value, Clock>;
     using CacheContainer = Container<CacheItem, IndexSpecifierList, 
         typename std::allocator_traits<Allocator>::template rebind_alloc<CacheItem>>;
 
+    /// Compares elapsed time rather than computing last_accessed + ttl_, which
+    /// overflows the clock's representation for very large TTLs (for example
+    /// milliseconds::max() as "never expires") and would expire immediately.
+    /// expiry_limit_ is ttl_ clamped into elapsed_type for the same reason.
+    [[nodiscard]] bool is_expired(const CacheItem& item, time_point_type now) const {
+        return elapsed_type(now - item.last_accessed) > expiry_limit_;
+    }
+
+    [[nodiscard]] static constexpr elapsed_type to_expiry_limit(duration_type ttl) {
+        return ttl > std::chrono::duration_cast<duration_type>(elapsed_type::max())
+            ? elapsed_type::max()
+            : elapsed_type(ttl);
+    }
+
+    /// Recency order and timestamp order coincide, so expired elements are
+    /// always a contiguous run at the least recently used end.
+    void remove_expired(time_point_type now) {
+        while (!container_.empty()) {
+            auto it = container_.find_last_accessed_no_update();
+            if (!is_expired(*it, now)) {
+                break;
+            }
+            container_.erase(it);
+        }
+    }
+
     CacheContainer container_;
     duration_type ttl_;
+    elapsed_type expiry_limit_;
 };
 
 }  // namespace multi_index_lru
