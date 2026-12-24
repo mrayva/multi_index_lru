@@ -16,6 +16,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -47,6 +48,34 @@ protected:
 };
 
 std::unique_ptr<NatsBridge> NatsBridgeTest::nats_;
+
+// Sends one JetStream API request on a connection of its own (NatsBridge has
+// no bucket management) and returns the reply, or "" if there was none.
+std::string js_api(const std::string& subject, const std::string& body) {
+    asio::io_context ioc;
+    auto conn = nats_asio::connect(ioc, kHost, kPort);
+    std::string reply;
+    asio::co_spawn(
+        ioc,
+        [&]() -> asio::awaitable<void> {
+            asio::steady_timer timer(ioc);
+            for (int i = 0; i < 100 && !conn->is_connected(); ++i) {
+                timer.expires_after(std::chrono::milliseconds(50));
+                co_await timer.async_wait(asio::use_awaitable);
+            }
+            auto answered = co_await conn->request("$JS.API." + subject,
+                                                   std::span<const char>(body.data(), body.size()),
+                                                   std::chrono::milliseconds(3000));
+            auto& [message, status] = answered;
+            if (status.ok()) {
+                reply.assign(message.payload.begin(), message.payload.end());
+            }
+            ioc.stop();
+        },
+        asio::detached);
+    ioc.run();
+    return reply;
+}
 
 // --- blocking API ------------------------------------------------------
 
@@ -95,6 +124,38 @@ TEST_F(NatsBridgeTest, GetFromNonexistentBucketIsAnError) {
     auto result = nats_->get("mil_bridge_test_bucket_that_does_not_exist", "anything");
     EXPECT_EQ(result.result, NatsResult::Error);
     EXPECT_FALSE(result.error.empty());
+}
+
+// --- list_and_get_async --------------------------------------------------
+
+TEST_F(NatsBridgeTest, ListAndGetReportsAnErrorWhenNoMatchingKeyCanBeRead) {
+    // A bucket without direct gets, which kv_get() needs: its keys can be
+    // listed but not read.
+    const std::string bucket = "mil_bridge_test_no_direct";
+    js_api("STREAM.DELETE.KV_" + bucket, "");  // left over from an aborted run
+    const auto created =
+        js_api("STREAM.CREATE.KV_" + bucket, R"({"name":"KV_)" + bucket + R"(","subjects":["$KV.)" + bucket +
+                                                 R"(.>"],"storage":"memory","max_msgs_per_subject":1,)"
+                                                 R"("allow_direct":false,"allow_rollup_hdrs":true})");
+    ASSERT_NE(created.find("\"created\""), std::string::npos) << created;
+    ASSERT_TRUE(nats_->put(bucket, "group.a", bytes("a")).first);
+
+    auto list = [&](const std::string& pattern) {
+        std::promise<NatsListResult> prom;
+        nats_->list_and_get_async(bucket, pattern, 10,
+                                  [&prom](NatsListResult result) { prom.set_value(std::move(result)); });
+        return prom.get_future().get();
+    };
+    const auto unreadable = list("group.*");
+    const auto no_match = list("other.*");
+    js_api("STREAM.DELETE.KV_" + bucket, "");
+
+    EXPECT_EQ(unreadable.result, NatsResult::Error) << "an empty Ok would claim that no key matched";
+    EXPECT_NE(unreadable.error.find("no matching key could be read"), std::string::npos) << unreadable.error;
+    EXPECT_TRUE(unreadable.entries.empty());
+
+    EXPECT_EQ(no_match.result, NatsResult::Ok) << no_match.error;
+    EXPECT_TRUE(no_match.entries.empty());
 }
 
 // --- async API: on_done fires on the NATS thread, not the caller's -------
