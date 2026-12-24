@@ -27,6 +27,9 @@ Makefile
 !cmake/*.cmake
 !cmake/*.cmake.in
 
+# CodeGraph local index
+.codegraph/
+
 # OS
 .DS_Store
 Thumbs.db

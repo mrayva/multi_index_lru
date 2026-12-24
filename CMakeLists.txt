@@ -5,7 +5,7 @@ if(POLICY CMP0167)
 endif()
 
 project(multi_index_lru
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Header-only LRU container based on Boost.MultiIndex"
     HOMEPAGE_URL "https://github.com/mrayva/multi_index_lru"
     LANGUAGES CXX

@@ -37,7 +37,7 @@ include(FetchContent)
 FetchContent_Declare(
     multi_index_lru
     GIT_REPOSITORY https://github.com/mrayva/multi_index_lru.git
-    GIT_TAG main
+    GIT_TAG v1.1.0
 )
 FetchContent_MakeAvailable(multi_index_lru)
 
