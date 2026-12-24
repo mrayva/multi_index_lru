@@ -606,10 +606,12 @@ They run in the separate `poc-integration` CI job instead, against a real
 NATS server and iceoryx2, along with `cache_poc_server_readthrough` and its
 demo client. That job's `.github/scripts/build_poc_deps.sh` holds the tested
 dependency versions and builds all of them into one prefix, so it works for a
-local setup too. The eCAL and zenoh ports have no test suite of their own; the
-`poc-transports` CI job runs each daemon against its demo client, weekly and
-on manual runs, with the versions pinned in
-`.github/scripts/install_ecal_zenoh.sh`.
+local setup too. The eCAL and zenoh ports are covered by the `poc-transports`
+CI job, weekly and on manual runs, with the versions pinned in
+`.github/scripts/install_ecal_zenoh.sh`: it runs each daemon against its demo
+client, and `test/active_request_zenoh_test.cpp` (built with
+`POC_ENABLE_ZENOH_READTHROUGH=ON`, no NATS needed), which checks that a client
+giving up on a request doesn't disturb the zenoh daemon.
 
 - `test/nats_bridge_test.cpp` exercises `NatsBridge` directly against the
   `mil_bridge_test` bucket: blocking and async get/put/erase, overwrite,

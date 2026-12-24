@@ -381,13 +381,15 @@ jobs:
           cmake -S example/iceoryx2_cache_poc -B _build/poc-transports -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DPOC_BUILD_ICEORYX2_TARGETS=OFF
-          -DPOC_BUILD_TESTS=OFF
           -DPOC_ENABLE_ECAL_READTHROUGH=ON
           -DPOC_ENABLE_ZENOH_READTHROUGH=ON
           "-DCMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/_install/poc-deps;$GITHUB_WORKSPACE/_install/poc-deps/vcpkg_installed/x64-linux"
 
       - name: Build
         run: cmake --build _build/poc-transports --parallel 4
+
+      - name: Test
+        run: ctest --test-dir _build/poc-transports --output-on-failure --timeout 60
 
       - name: Start NATS server
         id: nats

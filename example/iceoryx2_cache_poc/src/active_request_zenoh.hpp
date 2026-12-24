@@ -38,8 +38,9 @@ using ActiveRequestType = zenoh::Query;
 using ActiveRequestPtr = std::shared_ptr<ActiveRequestType>;
 
 inline void respond(ActiveRequestType& active_request, const std::vector<std::uint8_t>& response_bytes) {
-    // The error-code overload, not the throwing one: a client that gave up
-    // before its answer was ready must not take the daemon down.
+    // The error-code overload, not the throwing one, so that no failed reply
+    // can take the daemon down. A client that gave up isn't such a failure:
+    // zenoh 1.9 and 1.10 report success then (active_request_zenoh_test.cpp).
     zenoh::ZResult error = Z_OK;
     active_request.reply(active_request.get_keyexpr(), zenoh::Bytes(response_bytes),
                          zenoh::Query::ReplyOptions::create_default(), &error);

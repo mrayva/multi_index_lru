@@ -182,6 +182,15 @@ if(POC_BUILD_TESTS)
     gtest_discover_tests(cache_poc_handle_request_local_test)
     gtest_discover_tests(cache_poc_config_test)
 
+    # Needs zenoh, but (unlike the tests below) no running NATS server.
+    if(POC_ENABLE_ZENOH_READTHROUGH)
+        add_executable(cache_poc_active_request_zenoh_test test/active_request_zenoh_test.cpp)
+        target_link_libraries(cache_poc_active_request_zenoh_test
+            PRIVATE zenohcxx::zenohc Threads::Threads GTest::gtest GTest::gtest_main
+        )
+        gtest_discover_tests(cache_poc_active_request_zenoh_test)
+    endif()
+
     # nats_bridge_test.cpp and dispatch_request_test.cpp are integration
     # tests against a real local NATS server (there's no fake for
     # nats_asio::iconnection, and no way to construct a standalone iceoryx2
