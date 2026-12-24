@@ -277,6 +277,8 @@ public:
     // Such a key is silently dropped from `entries` rather than failing the
     // whole call -- same "best effort as of roughly now" contract GetAll
     // already has for the local category index (see cache_service.hpp).
+    // If no key could be read at all because of real failures (not deletes),
+    // the call reports Error instead of an empty result.
     //
     // on_done: void(NatsListResult)
     template <typename Callback>
@@ -313,20 +315,31 @@ public:
                         keys.resize(max_results);
                     }
 
+                    std::string read_error;
                     for (const auto& key : keys) {
                         auto [entry, get_status] = co_await conn->kv_get(bucket, key, timeout);
                         if (get_status.ok()) {
                             result.entries.emplace_back(
                                 key, std::vector<std::uint8_t>(entry.value.begin(), entry.value.end()));
                             result.revisions.push_back(entry.revision);
+                        } else if (get_status.code() != nats_asio::error_code::key_not_found) {
+                            read_error = get_status.error();
                         }
                         // A miss/error on one key (raced with a delete, or a
                         // transient hiccup) doesn't fail the whole batch --
                         // it's simply excluded, same as it would be if it
                         // hadn't matched the pattern at all.
                     }
-                    record_success();
-                    result.result = NatsResult::Ok;
+                    if (result.entries.empty() && !read_error.empty()) {
+                        // Keys matched but none could be read. An empty Ok
+                        // would tell the caller that nothing matched.
+                        record_failure();
+                        result.result = NatsResult::Error;
+                        result.error = "no matching key could be read: " + read_error;
+                    } else {
+                        record_success();
+                        result.result = NatsResult::Ok;
+                    }
                 } catch (const std::exception& e) {
                     record_failure();
                     result.result = NatsResult::Error;
