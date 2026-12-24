@@ -80,6 +80,7 @@ struct NatsGetResult {
 struct NatsListResult {
     NatsResult result = NatsResult::Error;
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> entries;  // valid iff result == Ok
+    std::vector<std::uint64_t> revisions;  // parallel to `entries`: each one's NATS KV revision
     bool truncated = false;  // valid iff result == Ok; true iff more than max_results keys matched
     std::string error;       // valid iff result == Error
 };
@@ -201,7 +202,7 @@ public:
 
         asio::co_spawn(
             ioc_,
-            [this, conn, bucket, key, value, timeout, on_done = std::move(on_done)]() mutable -> asio::awaitable<void> {
+            [this, conn, bucket, key, value = std::move(value), timeout, on_done = std::move(on_done)]() mutable -> asio::awaitable<void> {
                 try {
                     std::span<const char> span(reinterpret_cast<const char*>(value.data()), value.size());
                     auto [revision, status] = co_await conn->kv_put(bucket, key, span, timeout);
@@ -317,6 +318,7 @@ public:
                         if (get_status.ok()) {
                             result.entries.emplace_back(
                                 key, std::vector<std::uint8_t>(entry.value.begin(), entry.value.end()));
+                            result.revisions.push_back(entry.revision);
                         }
                         // A miss/error on one key (raced with a delete, or a
                         // transient hiccup) doesn't fail the whole batch --
@@ -409,17 +411,25 @@ public:
         asio::co_spawn(
             ioc_,
             [this, conn, bucket, on_entry = std::move(on_entry), prom]() mutable -> asio::awaitable<void> {
-                auto [watcher, status] = co_await conn->kv_watch(
-                    bucket,
-                    [on_entry](const nats_asio::kv_entry& entry) -> asio::awaitable<void> {
-                        on_entry(entry);
-                        co_return;
-                    },
-                    "");  // empty key = watch every key in the bucket
-                if (status.ok()) {
-                    watchers_.push_back(std::move(watcher));
+                bool ok = false;
+                try {
+                    auto [watcher, status] = co_await conn->kv_watch(
+                        bucket,
+                        [on_entry](const nats_asio::kv_entry& entry) -> asio::awaitable<void> {
+                            on_entry(entry);
+                            co_return;
+                        },
+                        "");  // empty key = watch every key in the bucket
+                    ok = status.ok();
+                    if (ok) {
+                        watchers_.push_back(std::move(watcher));
+                    }
+                } catch (...) {
+                    // Same reasoning as get_async(): nothing may escape a
+                    // detached coroutine. watch() reports the failure.
+                    ok = false;
                 }
-                prom->set_value(status.ok());
+                prom->set_value(ok);
                 co_return;
             },
             asio::detached);

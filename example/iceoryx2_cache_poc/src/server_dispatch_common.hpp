@@ -36,15 +36,20 @@
 #endif
 
 #include <array>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace poc {
@@ -76,6 +81,9 @@ struct PendingCompletion {
     bool has_revision = false;   // true for a successful GET-populate, PUT, or Erase; false for a
                                   // failed op, or a GET-populate that found nothing (a key that's
                                   // never existed has no revision to record)
+    // GetAll only: {KeyOperationQueue-style key, revision} of every record
+    // `apply` caches, so each gets the same staleness check a Get does.
+    std::vector<std::pair<std::string, std::uint64_t>> entry_revisions;
 };
 
 // Shared between the main iceoryx2 thread and NatsBridge's background NATS
@@ -90,20 +98,18 @@ struct PendingCompletion {
 class CompletionQueue {
 public:
     void push(ActiveRequestPtr active_request, ApplyFn apply, std::string description, std::string queue_key,
-              std::uint64_t revision = 0, bool has_revision = false) {
+              std::uint64_t revision = 0, bool has_revision = false,
+              std::vector<std::pair<std::string, std::uint64_t>> entry_revisions = {}) {
         std::lock_guard<std::mutex> lock(mutex_);
         items_.push_back(PendingCompletion{std::move(active_request), std::move(apply), std::move(description),
-                                            std::move(queue_key), revision, has_revision});
+                                            std::move(queue_key), revision, has_revision,
+                                            std::move(entry_revisions)});
     }
 
     std::vector<PendingCompletion> drain() {
-        std::lock_guard<std::mutex> lock(mutex_);
         std::vector<PendingCompletion> out;
-        out.reserve(items_.size());
-        for (auto& item : items_) {
-            out.push_back(std::move(item));
-        }
-        items_.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        out.swap(items_);
         return out;
     }
 
@@ -116,7 +122,7 @@ public:
 
 private:
     mutable std::mutex mutex_;
-    std::deque<PendingCompletion> items_;
+    std::vector<PendingCompletion> items_;
 };
 
 // Serializes operations on the same (cache, key) so at most one is ever "in
@@ -207,6 +213,9 @@ public:
         to_run();
     }
 
+    // Test-only: how many keys currently have an operation in flight.
+    std::size_t size() const { return queues_.size(); }
+
 private:
     std::size_t max_depth_per_key_;
     std::unordered_map<std::string, std::deque<std::function<void()>>> queues_;
@@ -252,30 +261,56 @@ inline std::array<std::string, 5> split_security_key(const std::string& composit
 //     "flicker" a daemon would otherwise inflict on every one of its own
 //     writes.
 //
+// Bounded: a long-running daemon sees every key ever written to its buckets,
+// so remembering all of them forever would leak. The least recently observed
+// keys are forgotten first. Forgetting one costs at most a redundant
+// eviction if an echo for it is still in flight.
+//
 // Only ever touched from the main iceoryx2 thread (the read/write dispatch
-// functions' apply closures and the invalidation-drain loop in
-// server_readthrough.cpp's main()), so no locking is needed here.
+// functions' apply closures and process_nats_events() below), so no locking
+// is needed here.
 class RevisionTracker {
 public:
+    static constexpr std::size_t kDefaultCapacity = 65536;
+
+    explicit RevisionTracker(std::size_t capacity = kDefaultCapacity) : known_(capacity) {}
+
     // Returns true if `revision` is new information -- greater than whatever
     // was already recorded for `key` (or nothing was recorded yet) -- and
-    // updates the record to `revision` either way (so a later duplicate
-    // report of the same revision, from any source, is also recognized as
-    // already-known).
+    // if so updates the record (so a later duplicate report of the same
+    // revision, from any source, is recognized as already-known).
     bool observe(const std::string& key, std::uint64_t revision) {
-        auto [it, inserted] = known_.try_emplace(key, revision);
+        auto [it, inserted] = known_.emplace_with_iterator(Entry{key, revision});
         if (inserted) {
             return true;
         }
-        if (revision > it->second) {
-            it->second = revision;
+        if (revision > it->revision) {
+            it->revision = revision;
             return true;
         }
         return false;
     }
 
+    // True if a revision newer than `revision` has been recorded for `key`,
+    // i.e. a value read or written at `revision` is already out of date.
+    bool is_stale(const std::string& key, std::uint64_t revision) const {
+        const auto it = known_.find_no_update<KeyTag>(key);
+        return it != known_.end<KeyTag>() && it->revision > revision;
+    }
+
+    std::size_t size() const { return known_.size(); }
+
 private:
-    std::unordered_map<std::string, std::uint64_t> known_;
+    struct KeyTag {};
+    struct Entry {
+        std::string key;
+        mutable std::uint64_t revision;  // not part of any index
+    };
+
+    multi_index_lru::Container<
+        Entry, boost::multi_index::indexed_by<boost::multi_index::hashed_unique<
+                   boost::multi_index::tag<KeyTag>, boost::multi_index::member<Entry, std::string, &Entry::key>>>>
+        known_;
 };
 
 // Cross-daemon coherence, part 2: a NATS kv_watch change event, in the form
@@ -315,27 +350,52 @@ public:
     }
 
     std::vector<PendingInvalidation> drain() {
-        std::lock_guard<std::mutex> lock(mutex_);
         std::vector<PendingInvalidation> out;
-        out.reserve(items_.size());
-        for (auto& item : items_) {
-            out.push_back(std::move(item));
-        }
-        items_.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        out.swap(items_);
         return out;
     }
 
 private:
     std::mutex mutex_;
-    std::deque<PendingInvalidation> items_;
+    std::vector<PendingInvalidation> items_;
 };
 
-// Applies every currently-queued invalidation: for each one that's genuinely
+// IdCache keys are stored in NATS as decimal strings. Anything can write to
+// the bucket, though, so a key that isn't the canonical form of an int64 is
+// possible -- and can't correspond to any IdCache entry.
+inline std::optional<std::int64_t> parse_id_key(const std::string& key) {
+    std::int64_t id = 0;
+    const auto [end, error] = std::from_chars(key.data(), key.data() + key.size(), id);
+    if (error != std::errc{} || end != key.data() + key.size() || std::to_string(id) != key) {
+        return std::nullopt;
+    }
+    return id;
+}
+
+// Drops whatever the caches hold for a KeyOperationQueue-style key ("N:" /
+// "I:" / "S:" + NATS key). Returns true if something was dropped.
+inline bool evict_by_queue_key(NameCache& name_cache, IdCache& id_cache, SecurityCache& security_cache,
+                               const std::string& queue_key) {
+    const auto key = queue_key.substr(2);
+    switch (queue_key[0]) {
+        case 'N': return name_cache.erase<NameTag>(key);
+        case 'I': {
+            const auto id = parse_id_key(key);
+            return id && id_cache.erase<IdTag>(*id);
+        }
+        case 'S': {
+            const auto f = split_security_key(key);
+            return security_cache.erase<SecurityKeyTag>(boost::make_tuple(f[0], f[1], f[2], f[3], f[4]));
+        }
+        default: return false;
+    }
+}
+
+// Applies every invalidation in `pending`: for each one that's genuinely
 // new information (per `revisions`, not an echo of this daemon's own recent
 // write), either prewarms or invalidates the corresponding local entry --
-// see `prewarm_deadline` below. Meant to be called once per
-// server_readthrough.cpp main-loop iteration, alongside draining
-// CompletionQueue. Neither read- nor write-specific: an invalidation can
+// see `prewarm_deadline` below. Called by process_nats_events() below. Neither read- nor write-specific: an invalidation can
 // originate from another daemon's write, a raw `nats kv put`, or (before
 // RevisionTracker suppresses the echo) this daemon's own write.
 //
@@ -352,14 +412,23 @@ private:
 // deadline already in the past (the default in tests that don't care about
 // prewarming) means this is a no-op and every event is handled the old way.
 inline void apply_pending_invalidations(NameCache& name_cache, IdCache& id_cache, SecurityCache& security_cache,
-                                         RevisionTracker& revisions, InvalidationQueue& invalidations,
+                                         RevisionTracker& revisions, std::vector<PendingInvalidation> pending,
                                          std::chrono::steady_clock::time_point prewarm_deadline) {
     const bool prewarming = std::chrono::steady_clock::now() < prewarm_deadline;
-    for (auto& invalidation : invalidations.drain()) {
+    for (auto& invalidation : pending) {
         std::string qkey;
+        std::int64_t id = 0;
         switch (invalidation.cache_kind) {
             case CacheKind::Name: qkey = name_queue_key(invalidation.key); break;
-            case CacheKind::Id: qkey = id_queue_key(std::stoll(invalidation.key)); break;
+            case CacheKind::Id: {
+                const auto parsed = parse_id_key(invalidation.key);
+                if (!parsed) {
+                    continue;  // not a key this daemon could ever have cached
+                }
+                id = *parsed;
+                qkey = id_queue_key(id);
+                break;
+            }
             case CacheKind::Security: qkey = "S:" + invalidation.key; break;
         }
         if (!revisions.observe(qkey, invalidation.revision)) {
@@ -375,7 +444,6 @@ inline void apply_pending_invalidations(NameCache& name_cache, IdCache& id_cache
                     name_cache.emplace(NameEntry{invalidation.key, {}, false});
                 }
             } else if (invalidation.cache_kind == CacheKind::Id) {
-                const auto id = std::stoll(invalidation.key);
                 id_cache.erase<IdTag>(id);
                 if (invalidation.is_put) {
                     id_cache.emplace(IdEntry{id, invalidation.value});
@@ -402,7 +470,6 @@ inline void apply_pending_invalidations(NameCache& name_cache, IdCache& id_cache
                           << "\" (external write, revision " << invalidation.revision << ")\n";
             }
         } else if (invalidation.cache_kind == CacheKind::Id) {
-            const auto id = std::stoll(invalidation.key);
             if (id_cache.erase<IdTag>(id)) {
                 std::cout << "[server] invalidated id=" << id << " (external write, revision "
                           << invalidation.revision << ")\n";
@@ -416,6 +483,63 @@ inline void apply_pending_invalidations(NameCache& name_cache, IdCache& id_cache
             }
         }
     }
+}
+
+// One main-loop cycle's worth of NATS results: responds to every deferred
+// request whose NATS operation finished, then applies every kv_watch event.
+// Shared by all three transports' main loops (and the tests).
+//
+// Two things here keep a value that was read (or written) just before
+// someone else's write from being cached *after* that write's invalidation
+// was already applied -- which would leave it stale, and since every hit
+// refreshes the TTL, stale for as long as the key stays popular:
+//   - Invalidations are drained BEFORE completions but applied after them.
+//     A completion that was queued ahead of an invalidation is then always
+//     applied ahead of it too; draining the other way around leaves a window
+//     between the two drains where that order flips.
+//   - If the watch event was applied in an earlier cycle, RevisionTracker
+//     already knows a newer revision than the completion carries, so what
+//     `apply` just cached is dropped again. The requester still gets the
+//     response: the value was current when NATS answered.
+inline void process_nats_events(NameCache& name_cache, IdCache& id_cache, SecurityCache& security_cache,
+                                RevisionTracker& revisions, CompletionQueue& completions,
+                                InvalidationQueue& invalidations, KeyOperationQueue& key_queue,
+                                std::chrono::steady_clock::time_point prewarm_deadline) {
+    auto pending_invalidations = invalidations.drain();
+
+    auto record_revision = [&](const std::string& queue_key, std::uint64_t revision) {
+        if (revisions.is_stale(queue_key, revision)) {
+            evict_by_queue_key(name_cache, id_cache, security_cache, queue_key);
+        } else {
+            // So the watch echo of this exact write/read doesn't also
+            // trigger a redundant invalidation.
+            revisions.observe(queue_key, revision);
+        }
+    };
+
+    for (auto& completion : completions.drain()) {
+        const auto response_bytes = completion.apply(name_cache, id_cache, security_cache);
+        const auto status = static_cast<wire::Status>(response_bytes[0]);
+        std::cout << "[server] " << completion.description << " -> "
+                  << (status == wire::Status::Ok         ? "ok (NATS)"
+                      : status == wire::Status::NotFound ? "not found (local miss, NATS miss)"
+                                                         : "error (NATS)")
+                  << "\n";
+        if (completion.has_revision) {
+            record_revision(completion.queue_key, completion.revision);
+        }
+        for (const auto& [queue_key, revision] : completion.entry_revisions) {
+            record_revision(queue_key, revision);
+        }
+        respond(*completion.active_request, response_bytes);
+        // Releases the per-key slot so the next queued operation (if any)
+        // for the same key only starts now, after this completion's cache
+        // mutation and response are both done.
+        key_queue.complete(completion.queue_key);
+    }
+
+    apply_pending_invalidations(name_cache, id_cache, security_cache, revisions, std::move(pending_invalidations),
+                                prewarm_deadline);
 }
 
 }  // namespace poc

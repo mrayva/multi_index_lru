@@ -100,6 +100,7 @@
 
 #include "iox2/iceoryx2.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -159,7 +160,7 @@ int main(int argc, char** argv) {
     poc::SecurityCache security_cache(capacity, ttl);
     poc::CompletionQueue completions;
     poc::KeyOperationQueue key_queue(max_queue_depth_per_key);
-    poc::RevisionTracker revisions;
+    poc::RevisionTracker revisions(std::max(capacity, poc::RevisionTracker::kDefaultCapacity));
     poc::InvalidationQueue invalidations;
     auto last_cleanup = std::chrono::steady_clock::now();
 
@@ -223,29 +224,8 @@ int main(int argc, char** argv) {
         // Respond to whatever NATS operations finished since the last cycle
         // before looking at new requests, so deferred requests don't wait
         // behind a burst of fresh local-hit ones.
-        for (auto& completion : completions.drain()) {
-            auto response_bytes = completion.apply(name_cache, id_cache, security_cache);
-            const auto status = static_cast<poc::wire::Status>(response_bytes[0]);
-            std::cout << "[server] " << completion.description << " -> "
-                      << (status == poc::wire::Status::Ok       ? "ok (NATS)"
-                          : status == poc::wire::Status::NotFound ? "not found (local miss, NATS miss)"
-                                                                    : "error (NATS)")
-                      << "\n";
-            poc::respond(*completion.active_request, response_bytes);
-            if (completion.has_revision) {
-                // So the watch echo of this exact write/read doesn't also
-                // trigger a redundant invalidation -- see RevisionTracker.
-                revisions.observe(completion.queue_key, completion.revision);
-            }
-            // Releases the per-key slot so the next queued operation (if
-            // any) for the same key -- e.g. a GET that arrived while this
-            // PUT was still in flight -- only starts now, after this
-            // completion's cache mutation and response are both done.
-            key_queue.complete(completion.queue_key);
-        }
-
-        poc::apply_pending_invalidations(name_cache, id_cache, security_cache, revisions, invalidations,
-                                          prewarm_deadline);
+        poc::process_nats_events(name_cache, id_cache, security_cache, revisions, completions, invalidations,
+                                 key_queue, prewarm_deadline);
         poc::cleanup_expired_periodically(name_cache, id_cache, security_cache, last_cleanup, kCleanupInterval);
 
         while (true) {

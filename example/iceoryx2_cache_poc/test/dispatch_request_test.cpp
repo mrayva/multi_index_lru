@@ -152,16 +152,8 @@ protected:
     // completions, apply any pending kv_watch invalidations, then dispatch
     // every currently-pending new request.
     void pump_server() {
-        for (auto& completion : completions_.drain()) {
-            auto response_bytes = completion.apply(*name_cache_, *id_cache_, *security_cache_);
-            respond(*completion.active_request, response_bytes);
-            if (completion.has_revision) {
-                revisions_.observe(completion.queue_key, completion.revision);
-            }
-            key_queue_.complete(completion.queue_key);
-        }
-        apply_pending_invalidations(*name_cache_, *id_cache_, *security_cache_, revisions_, invalidations_,
-                                     prewarm_deadline_);
+        process_nats_events(*name_cache_, *id_cache_, *security_cache_, revisions_, completions_, invalidations_,
+                            key_queue_, prewarm_deadline_);
         while (true) {
             auto active_request_opt = server_->receive().value();
             if (!active_request_opt.has_value()) {
@@ -1009,6 +1001,71 @@ TEST_F(DispatchRequestTest, SecurityExternalWriteInvalidatesLocalCacheEntry) {
     EXPECT_EQ(str(v2_r.remaining()), "v2-from-elsewhere");
 
     nats_->erase(kSecurityBucket, nats_key);
+}
+
+TEST_F(DispatchRequestTest, UnknownOpIsRejectedInsteadOfErasing) {
+    ASSERT_TRUE(nats_->put(kIdBucket, "4242", bytes("keep-me")).first);
+    auto request = encode_erase(wire::KeyKind::Id, "", 4242);
+    request[0] = 0x7f;
+
+    const auto response = round_trip(request);
+    EXPECT_EQ(static_cast<wire::Status>(response[0]), wire::Status::Error);
+    EXPECT_EQ(nats_->get(kIdBucket, "4242").result, NatsResult::Ok);
+    nats_->erase(kIdBucket, "4242");
+}
+
+// A GET whose NATS read finished before an external write, but whose
+// completion is only processed after that write's watch event was already
+// applied, must not leave the old value cached.
+TEST_F(DispatchRequestTest, CompletionOlderThanAnAppliedInvalidationIsNotLeftInTheCache) {
+    nats_->erase(kNameBucket, "stale_test");
+    ASSERT_TRUE(nats_->put(kNameBucket, "stale_test", bytes("old")).first);
+
+    auto pending = send_request(encode_get(wire::KeyKind::Name, "stale_test", 0));
+    while (key_queue_.size() == 0) {  // until the request is received and dispatched
+        pump_server();
+    }
+    while (completions_.size() == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    revisions_.observe(name_queue_key("stale_test"), std::uint64_t{1} << 60);  // the newer write's event
+
+    const auto response = wait_for_response(pending);
+    EXPECT_EQ(static_cast<wire::Status>(response[0]), wire::Status::Ok);  // current when NATS answered
+    EXPECT_FALSE(name_cache_->contains_no_update<NameTag>(std::string("stale_test")));
+    nats_->erase(kNameBucket, "stale_test");
+}
+
+TEST_F(DispatchRequestTest, NonNumericKeyInIdBucketIsIgnored) {
+    for (const char* key : {"not-a-number", "12abc", "007", "99999999999999999999"}) {
+        invalidations_.push(CacheKind::Id, key, std::uint64_t{1} << 60, bytes("x"), true);
+    }
+    prewarm_deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    EXPECT_NO_THROW(pump_server());
+    EXPECT_FALSE(id_cache_->contains_no_update<IdTag>(std::int64_t{12}));
+    EXPECT_FALSE(id_cache_->contains_no_update<IdTag>(std::int64_t{7}));
+}
+
+TEST_F(DispatchRequestTest, ClientThatGaveUpBeforeTheResponseDoesNotBreakTheServer) {
+    nats_->erase(kNameBucket, "abandoned");
+    {
+        auto abandoned = send_request(encode_get(wire::KeyKind::Name, "abandoned", 0));
+        pump_server();
+    }  // PendingResponse dropped while the NATS read is in flight
+    const auto response = round_trip(encode_get(wire::KeyKind::Name, "abandoned", 0));
+    EXPECT_EQ(static_cast<wire::Status>(response[0]), wire::Status::NotFound);
+}
+
+TEST(RevisionTrackerTest, IsBoundedAndTracksStaleness) {
+    RevisionTracker tracker(100);
+    for (int i = 0; i < 1000; ++i) {
+        EXPECT_TRUE(tracker.observe("N:" + std::to_string(i), 5));
+    }
+    EXPECT_EQ(tracker.size(), 100u);
+    EXPECT_FALSE(tracker.observe("N:999", 5));
+    EXPECT_TRUE(tracker.is_stale("N:999", 4));
+    EXPECT_FALSE(tracker.is_stale("N:999", 5));
+    EXPECT_FALSE(tracker.is_stale("N:never-seen", 1));
 }
 
 }  // namespace

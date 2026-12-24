@@ -218,5 +218,17 @@ TEST(WireEnums, StatusValuesArePinned) {
     EXPECT_EQ(static_cast<std::uint8_t>(Status::ReadOnly), 3);
 }
 
+TEST(WireRequestValidation, RejectsUnknownBytesAndCategoryOutsideGetAll) {
+    for (const auto op : {Op::Get, Op::Put, Op::Erase, Op::GetAll}) {
+        for (const auto kind : {KeyKind::Name, KeyKind::Id, KeyKind::Security}) {
+            EXPECT_TRUE(is_valid_request(op, kind));
+        }
+        EXPECT_EQ(is_valid_request(op, KeyKind::Category), op == Op::GetAll);
+        EXPECT_FALSE(is_valid_request(op, static_cast<KeyKind>(4)));
+    }
+    EXPECT_FALSE(is_valid_request(static_cast<Op>(4), KeyKind::Name));
+    EXPECT_FALSE(is_valid_request(static_cast<Op>(0xff), KeyKind::Name));
+}
+
 }  // namespace
 }  // namespace poc::wire

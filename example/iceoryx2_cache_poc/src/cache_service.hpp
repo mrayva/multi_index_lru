@@ -409,6 +409,9 @@ inline std::vector<std::uint8_t> handle_request_local(
         wire::Reader r(data, size);
         const auto op = static_cast<wire::Op>(r.u8());
         const auto kind = static_cast<wire::KeyKind>(r.u8());
+        if (!wire::is_valid_request(op, kind)) {
+            return encode_status(wire::Status::Error);
+        }
 
         switch (op) {
             case wire::Op::Get: {
@@ -508,7 +511,7 @@ inline std::vector<std::uint8_t> handle_request_local(
                                         : encode_found_all(records, truncated);
             }
         }
-        return encode_status(wire::Status::NotFound);
+        return encode_status(wire::Status::Error);
     } catch (const std::exception&) {
         return encode_status(wire::Status::Error);
     } catch (...) {

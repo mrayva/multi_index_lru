@@ -23,6 +23,19 @@ enum class Op : std::uint8_t { Get = 0, Put = 1, Erase = 2, GetAll = 3 };
 // reason for existing (an interior wildcard, not just Name/Category's
 // single-token key or prefix).
 enum class KeyKind : std::uint8_t { Name = 0, Id = 1, Category = 2, Security = 3 };
+
+// A byte off the wire can hold any value: check these before acting on a
+// decoded Op/KeyKind, so an unknown one is rejected rather than falling into
+// whichever branch happens to come last.
+constexpr bool is_known(Op op) { return static_cast<std::uint8_t>(op) <= static_cast<std::uint8_t>(Op::GetAll); }
+constexpr bool is_known(KeyKind kind) {
+    return static_cast<std::uint8_t>(kind) <= static_cast<std::uint8_t>(KeyKind::Security);
+}
+// Category is a GetAll-only, non-unique key: it can't address one record.
+constexpr bool is_valid_request(Op op, KeyKind kind) {
+    return is_known(op) && is_known(kind) && (op == Op::GetAll || kind != KeyKind::Category);
+}
+
 // ReadOnly: a Put/Erase reached a server_readthrough.cpp instance that's
 // running without --allow-writes/MIL_ALLOW_WRITES -- distinct from Error so
 // a caller can tell "this daemon deliberately doesn't accept writes" apart
@@ -108,7 +121,7 @@ public:
 
 private:
     void need(std::size_t n) const {
-        if (pos_ + n > size_) {
+        if (n > size_ - pos_) {
             throw std::out_of_range("wire::Reader: message truncated");
         }
     }

@@ -96,8 +96,8 @@ Response:
   each match's own full NATS key alongside its record, unlike the category
   form, since discovering what keys exist under the prefix is the point.
 - everything else (a miss, `Erase`, `Put`, or an error): `[status:u8]` alone
-  — `status` is `Ok`, `NotFound`, `Error` (only ever produced by the
-  NATS-backed server, e.g. on a NATS timeout), or `ReadOnly` (a `Put`/`Erase`
+  — `status` is `Ok`, `NotFound`, `Error` (a malformed request,
+  including an unknown op or key kind, or a NATS failure such as a timeout), or `ReadOnly` (a `Put`/`Erase`
   reached `server_readthrough.cpp` running without `--allow-writes` --
   see "Read-only by default" below).
 
@@ -112,11 +112,11 @@ in sync.
 ## Building iceoryx2-cxx
 
 There's no released C++ package to fetch, so build it from source once and
-point `CMAKE_PREFIX_PATH` at the install prefix. From the version of
-`eclipse-iceoryx/iceoryx2` used for this POC (`main`, `v0.9.999`):
+point `CMAKE_PREFIX_PATH` at the install prefix. This POC is tested against
+`eclipse-iceoryx/iceoryx2` `v0.11.0`:
 
 ```bash
-git clone --depth 1 https://github.com/eclipse-iceoryx/iceoryx2.git
+git clone --depth 1 --branch v0.11.0 https://github.com/eclipse-iceoryx/iceoryx2.git
 cd iceoryx2
 
 cargo build --release --package iceoryx2-ffi-c
@@ -691,9 +691,9 @@ combined key needs this.
 2. **The KV buckets, created once** (`nats_asio` has no bucket-creation call
    — it assumes the backing JetStream stream already exists). `mil_by_name`
    / `mil_by_id` / `mil_by_security` are what the servers use;
-   `mil_bridge_test` and `mil_security_key_test` are separate buckets the
-   `nats_bridge_test`/`dispatch_request_test` and
-   `security_key_nats_test` suites use, respectively, so they never collide
+   `mil_bridge_test`, `mil_security_key_test` and `mil_composite_key_test` are
+   separate buckets the `nats_bridge_test`, `security_key_nats_test` and
+   `composite_key_nats_test` suites use, respectively, so they never collide
    with a running demo daemon's data:
    ```bash
    nats --server localhost:4222 kv add mil_by_name
@@ -701,6 +701,7 @@ combined key needs this.
    nats --server localhost:4222 kv add mil_by_security
    nats --server localhost:4222 kv add mil_bridge_test
    nats --server localhost:4222 kv add mil_security_key_test
+   nats --server localhost:4222 kv add mil_composite_key_test
    ```
 
 3. **A built `nats_asio`.** This POC was built and tested against
@@ -968,6 +969,16 @@ watch event is only treated as genuinely new information -- and only then
 does it evict -- if its revision is *greater* than whatever was last
 recorded for that key; an echo of this daemon's own write carries the exact
 revision already recorded, so it's recognized and skipped.
+
+**Not caching a value that was already superseded.** A GET can read revision
+5 from NATS, have another process write revision 6, and only then get its
+completion processed. If revision 6's watch event had already been applied,
+caching revision 5 would leave it stale with no further event to evict it.
+`process_nats_events()` prevents that in two ways: watch events are always
+applied after the completions that were queued before them, and a completion
+(or a record fetched by `GetAll`) older than what `RevisionTracker` already
+knows is answered but not kept in the cache. `RevisionTracker` itself is
+bounded, forgetting the least recently seen keys first.
 
 This needs a `nats_asio` build where `kv_watch`'s delivered `kv_entry`
 carries a real (non-zero, strictly increasing) `revision` --

@@ -24,7 +24,6 @@
 #pragma once
 
 #include <cstdint>
-#include <deque>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -70,19 +69,15 @@ public:
     }
 
     std::vector<PendingIncomingRequest> drain() {
-        std::lock_guard<std::mutex> lock(mutex_);
         std::vector<PendingIncomingRequest> out;
-        out.reserve(items_.size());
-        for (auto& item : items_) {
-            out.push_back(std::move(item));
-        }
-        items_.clear();
+        std::lock_guard<std::mutex> lock(mutex_);
+        out.swap(items_);
         return out;
     }
 
 private:
     std::mutex mutex_;
-    std::deque<PendingIncomingRequest> items_;
+    std::vector<PendingIncomingRequest> items_;
 };
 
 }  // namespace poc

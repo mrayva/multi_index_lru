@@ -368,11 +368,11 @@ TEST_F(HandleRequestLocalTest, TruncatedPutRecordLengthReturnsErrorInsteadOfThro
     EXPECT_EQ(name_cache.size(), 0u);
 }
 
-TEST_F(HandleRequestLocalTest, UnknownOpByteReturnsNotFoundInsteadOfCrashing) {
+TEST_F(HandleRequestLocalTest, UnknownOpByteReturnsErrorInsteadOfCrashing) {
     std::vector<std::uint8_t> request{0x99, static_cast<std::uint8_t>(wire::KeyKind::Name)};
     EXPECT_NO_THROW({
         auto response = handle(request);
-        EXPECT_EQ(decode_status(response), wire::Status::NotFound);
+        EXPECT_EQ(decode_status(response), wire::Status::Error);
     });
 }
 
@@ -419,6 +419,20 @@ TEST_F(HandleRequestLocalTtlTest, GetBeforeExpiryRefreshesTtlSoEntrySurvivesPast
     std::this_thread::sleep_for(kShortTtl / 2);
     EXPECT_EQ(decode_status(handle(encode_get(wire::KeyKind::Name, "alice", 0))), wire::Status::Ok)
         << "an access before expiry must refresh the TTL, not just check it";
+}
+
+TEST_F(HandleRequestLocalTest, UnknownOpOrKindIsAnErrorAndErasesNothing) {
+    handle(encode_put(wire::KeyKind::Id, "", 7, text("A")));
+
+    auto unknown_op = encode_erase(wire::KeyKind::Id, "", 7);
+    unknown_op[0] = 0x7f;
+    EXPECT_EQ(decode_status(handle(unknown_op)), wire::Status::Error);
+
+    auto unknown_kind = encode_erase(wire::KeyKind::Id, "", 7);
+    unknown_kind[1] = 0x7f;  // used to be treated as Id
+    EXPECT_EQ(decode_status(handle(unknown_kind)), wire::Status::Error);
+
+    EXPECT_EQ(decode_status(handle(encode_get(wire::KeyKind::Id, "", 7))), wire::Status::Ok);
 }
 
 }  // namespace

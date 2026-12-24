@@ -14,9 +14,23 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace poc {
+
+// {queue key, revision} for every record a GetAll fetched -- see
+// PendingCompletion::entry_revisions.
+inline std::vector<std::pair<std::string, std::uint64_t>> entry_revisions(const std::string& queue_key_prefix,
+                                                                           const NatsListResult& result) {
+    std::vector<std::pair<std::string, std::uint64_t>> out;
+    out.reserve(result.entries.size());
+    for (std::size_t i = 0; i < result.entries.size(); ++i) {
+        out.emplace_back(queue_key_prefix + result.entries[i].first, result.revisions[i]);
+    }
+    return out;
+}
 
 // Handles op == Get or op == GetAll (kind and the rest of the request are
 // still unread from `r` -- op/kind were already consumed by the router in
@@ -256,11 +270,11 @@ inline void dispatch_read_request(NameCache& name_cache, IdCache& id_cache, Secu
                         }
                         return encode_found_all_with_keys(result.entries, result.truncated);
                     };
-                    // No revision -- same reasoning as GetAll(prefix)'s
-                    // identical comment: a read, and the pattern itself
-                    // was never a real NATS key with a revision of its own.
+                    // No revision for the pattern itself -- same
+                    // reasoning as GetAll(prefix)'s identical comment.
                     completions.push(std::move(request), std::move(apply),
-                                      "FIND security pattern=\"" + pattern + "\"", qkey, 0, false);
+                                      "FIND security pattern=\"" + pattern + "\"", qkey, 0, false,
+                                      entry_revisions("S:", result));
                 });
         })) {
             std::cout << "[server] FIND security pattern=\"" << pattern << "\" -> rejected (queue full for this key)\n";
@@ -316,12 +330,11 @@ inline void dispatch_read_request(NameCache& name_cache, IdCache& id_cache, Secu
                     }
                     return encode_found_all_with_keys(result.entries, result.truncated);
                 };
-                // No revision: this is a read, not a write -- unlike
-                // Put/Erase there's no self-echo for RevisionTracker
-                // to suppress, and the prefix itself was never a
-                // real NATS key with a revision of its own.
+                // No revision for the prefix itself: it was never a real
+                // NATS key. Each fetched record does carry its own.
                 completions.push(std::move(request), std::move(apply),
-                                  "GETALL name-prefix=\"" + prefix + "\"", qkey, 0, false);
+                                  "GETALL name-prefix=\"" + prefix + "\"", qkey, 0, false,
+                                  entry_revisions("N:", result));
             });
     })) {
         std::cout << "[server] GETALL name-prefix=\"" << prefix << "\" -> rejected (queue full for this key)\n";

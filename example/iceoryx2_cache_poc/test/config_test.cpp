@@ -136,5 +136,27 @@ TEST_F(ConfigTest, ResolveBoolThrowsOnUnrecognizedValue) {
     EXPECT_THROW(resolve_bool(args, "--allow-writes", "MIL_TEST_CONFIG_XYZ", false), std::runtime_error);
 }
 
+TEST_F(ConfigTest, IntegersOutOfRangeNegativeOrWithTrailingGarbageThrow) {
+    for (const char* bad : {"70000", "-1", "4222abc", "", " 1"}) {
+        std::vector<std::string> args{"--port", bad};
+        EXPECT_THROW(resolve_u16(args, "--port", "MIL_TEST_CONFIG_XYZ", 1), std::runtime_error) << bad;
+    }
+    std::vector<std::string> args{"--cap", "-1"};
+    EXPECT_THROW(resolve_size(args, "--cap", "MIL_TEST_CONFIG_XYZ", 1), std::runtime_error);
+    setenv("MIL_TEST_CONFIG_XYZ", "12ms", 1);
+    std::vector<std::string> none;
+    EXPECT_THROW(resolve_millis(none, "--ttl", "MIL_TEST_CONFIG_XYZ", 1), std::runtime_error);
+}
+
+TEST_F(ConfigTest, ResolveBoolTreatsABareFlagAsTrueAndLeavesOtherArgsAlone) {
+    std::vector<std::string> last{"--allow-writes"};
+    EXPECT_TRUE(resolve_bool(last, "--allow-writes", "MIL_TEST_CONFIG_XYZ", false));
+    EXPECT_TRUE(last.empty());
+
+    std::vector<std::string> followed{"--allow-writes", "--depth=5"};
+    EXPECT_TRUE(resolve_bool(followed, "--allow-writes", "MIL_TEST_CONFIG_XYZ", false));
+    EXPECT_EQ(followed, (std::vector<std::string>{"--depth=5"}));
+}
+
 }  // namespace
 }  // namespace poc::config

@@ -56,6 +56,12 @@ inline void dispatch_request(NameCache& name_cache, IdCache& id_cache, SecurityC
         wire::Reader r(data, size);
         const auto op = static_cast<wire::Op>(r.u8());
         const auto kind = static_cast<wire::KeyKind>(r.u8());
+        // Must come before routing: dispatch_write_request() treats anything
+        // that isn't a Put as an Erase, so an unknown op would delete data.
+        if (!wire::is_valid_request(op, kind)) {
+            respond(active_request, encode_status(wire::Status::Error));
+            return;
+        }
 
         if (op == wire::Op::Get || op == wire::Op::GetAll) {
             dispatch_read_request(name_cache, id_cache, security_cache, nats, name_bucket, id_bucket, security_bucket,

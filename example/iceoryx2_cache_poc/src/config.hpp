@@ -9,12 +9,15 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace poc::config {
@@ -58,51 +61,51 @@ inline std::string resolve_str(std::vector<std::string>& args, const std::string
     return getenv_str(env_name).value_or(default_value);
 }
 
-inline std::uint16_t resolve_u16(std::vector<std::string>& args, const std::string& flag, const char* env_name,
-                                  std::uint16_t default_value) {
+// Parses the whole of `raw` as a T, throwing on anything std::stoul et al.
+// would quietly accept: a value out of T's range (70000 as a port), a
+// negative number for an unsigned T, or trailing garbage ("100abc").
+template <typename T>
+T parse_integer(const std::string& flag, const std::string& raw) {
+    T value{};
+    const auto [end, error] = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+    if (error != std::errc{} || end != raw.data() + raw.size()) {
+        throw std::runtime_error("invalid or out-of-range integer value for " + flag + ": \"" + raw + "\"");
+    }
+    return value;
+}
+
+template <typename T>
+T resolve_integer(std::vector<std::string>& args, const std::string& flag, const char* env_name, T default_value) {
     if (auto v = take_flag(args, flag)) {
-        return static_cast<std::uint16_t>(std::stoul(*v));
+        return parse_integer<T>(flag, *v);
     }
     if (auto v = getenv_str(env_name)) {
-        return static_cast<std::uint16_t>(std::stoul(*v));
+        return parse_integer<T>(env_name, *v);
     }
     return default_value;
+}
+
+inline std::uint16_t resolve_u16(std::vector<std::string>& args, const std::string& flag, const char* env_name,
+                                  std::uint16_t default_value) {
+    return resolve_integer<std::uint16_t>(args, flag, env_name, default_value);
 }
 
 inline std::size_t resolve_size(std::vector<std::string>& args, const std::string& flag, const char* env_name,
                                  std::size_t default_value) {
-    if (auto v = take_flag(args, flag)) {
-        return static_cast<std::size_t>(std::stoull(*v));
-    }
-    if (auto v = getenv_str(env_name)) {
-        return static_cast<std::size_t>(std::stoull(*v));
-    }
-    return default_value;
+    return resolve_integer<std::size_t>(args, flag, env_name, default_value);
 }
 
 inline int resolve_int(std::vector<std::string>& args, const std::string& flag, const char* env_name,
                         int default_value) {
-    if (auto v = take_flag(args, flag)) {
-        return std::stoi(*v);
-    }
-    if (auto v = getenv_str(env_name)) {
-        return std::stoi(*v);
-    }
-    return default_value;
+    return resolve_integer<int>(args, flag, env_name, default_value);
 }
 
 inline std::chrono::milliseconds resolve_millis(std::vector<std::string>& args, const std::string& flag,
                                                   const char* env_name, long default_ms) {
-    if (auto v = take_flag(args, flag)) {
-        return std::chrono::milliseconds(std::stol(*v));
-    }
-    if (auto v = getenv_str(env_name)) {
-        return std::chrono::milliseconds(std::stol(*v));
-    }
-    return std::chrono::milliseconds(default_ms);
+    return std::chrono::milliseconds(resolve_integer<long>(args, flag, env_name, default_ms));
 }
 
-// Accepts "1"/"true"/"yes" (case-insensitive) as true and "0"/"false"/"no"
+// Accepts a bare flag, or "1"/"true"/"yes" (case-insensitive) as true and "0"/"false"/"no"
 // as false; throws on anything else, same as the other resolve_*() throwing
 // on an unparseable value (std::stoi et al.) rather than silently falling
 // back to the default.
@@ -122,6 +125,14 @@ inline bool resolve_bool(std::vector<std::string>& args, const std::string& flag
         }
         throw std::runtime_error("invalid boolean value for " + flag + ": \"" + raw + "\"");
     };
+    // A bare "--flag" (last argument, or followed by another "--option")
+    // means true; it has no value for take_flag() to find.
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == flag && (i + 1 == args.size() || args[i + 1].rfind("--", 0) == 0)) {
+            args.erase(args.begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+        }
+    }
     if (auto v = take_flag(args, flag)) {
         return parse(*v);
     }

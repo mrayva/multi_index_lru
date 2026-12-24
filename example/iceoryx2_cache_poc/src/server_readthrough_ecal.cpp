@@ -34,7 +34,11 @@
 #include <ecal/ecal.h>
 #include <ecal/service/server.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
+#include <future>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -46,6 +50,11 @@ constexpr auto kCycleTime = std::chrono::milliseconds(5);
 // unaccessed entries -- see cleanup_expired_periodically() in
 // cache_service.hpp.
 constexpr auto kCleanupInterval = std::chrono::seconds(1);
+
+// eCAL installs no signal handlers of its own, so eCAL::Ok() alone would
+// never notice SIGINT/SIGTERM and the process would die without cleanup.
+std::atomic<bool> g_keep_running{true};
+void handle_shutdown_signal(int) { g_keep_running.store(false); }
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -83,7 +92,7 @@ int main(int argc, char** argv) {
     poc::SecurityCache security_cache(capacity, ttl);
     poc::CompletionQueue completions;
     poc::KeyOperationQueue key_queue(max_queue_depth_per_key);
-    poc::RevisionTracker revisions;
+    poc::RevisionTracker revisions(std::max(capacity, poc::RevisionTracker::kDefaultCapacity));
     poc::InvalidationQueue invalidations;
     poc::IncomingRequestQueue incoming;
     auto last_cleanup = std::chrono::steady_clock::now();
@@ -118,14 +127,25 @@ int main(int argc, char** argv) {
     // iceoryx2's single request_response service is. The callback itself
     // does no cache or NATS work: it hands the raw bytes to the single
     // worker thread below and blocks until that thread has an answer.
+    std::atomic<bool> stopping{false};
     eCAL::CServiceServer server(service_name);
     server.SetMethodCallback(
         eCAL::SServiceMethodInformation{"dispatch", {}, {}},
-        [&incoming](const eCAL::SServiceMethodInformation&, const std::string& request, std::string& response) -> int {
+        [&incoming, &stopping](const eCAL::SServiceMethodInformation&, const std::string& request, std::string& response) -> int {
             poc::ActiveRequestType active_request;
             auto future = active_request.get_future();
             incoming.push(std::vector<std::uint8_t>(request.begin(), request.end()), std::move(active_request));
-            auto response_bytes = future.get();  // blocks this eCAL callback thread only
+            // Blocks this eCAL callback thread only. Gives up once the main
+            // loop has exited: nothing is left to fulfill the promise, and
+            // waiting forever would hang CServiceServer's destructor.
+            while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+                if (stopping.load()) {
+                    const auto error = poc::encode_status(poc::wire::Status::Error);
+                    response.assign(error.begin(), error.end());
+                    return 0;
+                }
+            }
+            auto response_bytes = future.get();
             response.assign(response_bytes.begin(), response_bytes.end());
             return 0;
         });
@@ -135,27 +155,15 @@ int main(int argc, char** argv) {
               << (allow_writes ? "enabled (--allow-writes)" : "disabled (read-only by default)")
               << ". Ctrl+C to stop.\n";
 
-    while (eCAL::Ok()) {
+    std::signal(SIGINT, handle_shutdown_signal);
+    std::signal(SIGTERM, handle_shutdown_signal);
+
+    while (g_keep_running.load() && eCAL::Ok()) {
         // Respond to whatever NATS operations finished since the last
         // cycle before looking at new requests -- same ordering rationale
         // as server_readthrough.cpp's identical comment.
-        for (auto& completion : completions.drain()) {
-            auto response_bytes = completion.apply(name_cache, id_cache, security_cache);
-            const auto status = static_cast<poc::wire::Status>(response_bytes[0]);
-            std::cout << "[server] " << completion.description << " -> "
-                      << (status == poc::wire::Status::Ok       ? "ok (NATS)"
-                          : status == poc::wire::Status::NotFound ? "not found (local miss, NATS miss)"
-                                                                    : "error (NATS)")
-                      << "\n";
-            poc::respond(*completion.active_request, response_bytes);
-            if (completion.has_revision) {
-                revisions.observe(completion.queue_key, completion.revision);
-            }
-            key_queue.complete(completion.queue_key);
-        }
-
-        poc::apply_pending_invalidations(name_cache, id_cache, security_cache, revisions, invalidations,
-                                          prewarm_deadline);
+        poc::process_nats_events(name_cache, id_cache, security_cache, revisions, completions, invalidations,
+                                 key_queue, prewarm_deadline);
         poc::cleanup_expired_periodically(name_cache, id_cache, security_cache, last_cleanup, kCleanupInterval);
 
         // New requests -- the eCAL equivalent of server_readthrough.cpp's
@@ -171,6 +179,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(kCycleTime);
     }
 
+    stopping.store(true);
     eCAL::Finalize();
     std::cout << "[server] exit\n";
     return 0;

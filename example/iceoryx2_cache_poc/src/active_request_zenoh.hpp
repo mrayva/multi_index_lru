@@ -24,6 +24,7 @@
 #include <zenoh.hxx>
 
 #include <cstdint>
+#include <iostream>
 #include <memory>
 #include <vector>
 
@@ -37,7 +38,14 @@ using ActiveRequestType = zenoh::Query;
 using ActiveRequestPtr = std::shared_ptr<ActiveRequestType>;
 
 inline void respond(ActiveRequestType& active_request, const std::vector<std::uint8_t>& response_bytes) {
-    active_request.reply(active_request.get_keyexpr(), zenoh::Bytes(response_bytes));
+    // The error-code overload, not the throwing one: a client that gave up
+    // before its answer was ready must not take the daemon down.
+    zenoh::ZResult error = Z_OK;
+    active_request.reply(active_request.get_keyexpr(), zenoh::Bytes(response_bytes),
+                         zenoh::Query::ReplyOptions::create_default(), &error);
+    if (error != Z_OK) {
+        std::cerr << "[server] failed to send reply (zenoh error " << static_cast<int>(error) << ")\n";
+    }
 }
 
 }  // namespace poc
