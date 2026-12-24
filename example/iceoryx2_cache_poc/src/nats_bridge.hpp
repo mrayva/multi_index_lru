@@ -17,6 +17,12 @@
 ///   one-shot, sequential NATS calls, where blocking is simplest and there's
 ///   no other client to stall.
 ///
+/// Results of `co_await` are bound to a named variable before being
+/// destructured, never `auto [a, b] = co_await f();` directly. nats_asio
+/// found GCC 15 to miscompile that form when the coroutine is destroyed
+/// while suspended there (see its scripts/check_co_await_bindings.py), which
+/// is what shutting down with an operation in flight does.
+///
 /// Either way, only the NATS thread ever touches the nats_asio connection,
 /// and callers are responsible for not touching a multi_index_lru::Container
 /// from inside `on_done` directly -- see server_readthrough.cpp's
@@ -155,7 +161,8 @@ public:
                 // literal lands in whenever NatsGetResult gains a member.
                 NatsGetResult result;
                 try {
-                    auto [entry, status] = co_await conn->kv_get(bucket, key, timeout);
+                    auto got = co_await conn->kv_get(bucket, key, timeout);
+                    auto& [entry, status] = got;
                     if (status.ok()) {
                         record_success();
                         result.result = NatsResult::Ok;
@@ -205,7 +212,8 @@ public:
             [this, conn, bucket, key, value = std::move(value), timeout, on_done = std::move(on_done)]() mutable -> asio::awaitable<void> {
                 try {
                     std::span<const char> span(reinterpret_cast<const char*>(value.data()), value.size());
-                    auto [revision, status] = co_await conn->kv_put(bucket, key, span, timeout);
+                    auto put = co_await conn->kv_put(bucket, key, span, timeout);
+                    auto& [revision, status] = put;
                     if (status.ok()) {
                         record_success();
                     } else {
@@ -243,7 +251,8 @@ public:
             ioc_,
             [this, conn, bucket, key, timeout, on_done = std::move(on_done)]() mutable -> asio::awaitable<void> {
                 try {
-                    auto [revision, status] = co_await conn->kv_delete(bucket, key, timeout);
+                    auto deleted = co_await conn->kv_delete(bucket, key, timeout);
+                    auto& [revision, status] = deleted;
                     if (status.ok()) {
                         record_success();
                     } else {
@@ -301,7 +310,8 @@ public:
              on_done = std::move(on_done)]() mutable -> asio::awaitable<void> {
                 NatsListResult result;
                 try {
-                    auto [keys, key_status] = co_await conn->kv_keys(bucket, key_pattern, timeout);
+                    auto listed = co_await conn->kv_keys(bucket, key_pattern, timeout);
+                    auto& [keys, key_status] = listed;
                     if (!key_status.ok()) {
                         record_failure();
                         result.result = NatsResult::Error;
@@ -317,7 +327,8 @@ public:
 
                     std::string read_error;
                     for (const auto& key : keys) {
-                        auto [entry, get_status] = co_await conn->kv_get(bucket, key, timeout);
+                        auto got = co_await conn->kv_get(bucket, key, timeout);
+                        auto& [entry, get_status] = got;
                         if (get_status.ok()) {
                             result.entries.emplace_back(
                                 key, std::vector<std::uint8_t>(entry.value.begin(), entry.value.end()));
@@ -426,13 +437,14 @@ public:
             [this, conn, bucket, on_entry = std::move(on_entry), prom]() mutable -> asio::awaitable<void> {
                 bool ok = false;
                 try {
-                    auto [watcher, status] = co_await conn->kv_watch(
+                    auto watched = co_await conn->kv_watch(
                         bucket,
                         [on_entry](const nats_asio::kv_entry& entry) -> asio::awaitable<void> {
                             on_entry(entry);
                             co_return;
                         },
                         "");  // empty key = watch every key in the bucket
+                    auto& [watcher, status] = watched;
                     ok = status.ok();
                     if (ok) {
                         watchers_.push_back(std::move(watcher));
